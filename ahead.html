@@ -98,7 +98,8 @@ function draw() {
   const known = geo.ter.filter(x => !isNaN(x));
   const gMin = known.length ? Math.min(...known) : (isNaN(alt) ? 0 : alt - 1000);
   const lo = Math.max(-100, gMin - 100);
-  const hi = S.top > 0 ? Math.max(S.top, lo + 300) : Math.max(isNaN(alt) ? gMin + 2000 : alt + 1000, (known.length ? Math.max(...known) : 0) + 300);
+  const minTop = isNaN(alt) ? 0 : Math.ceil((alt + 500) / 100) * 100;     // mindestens Flughöhe + 500 m, auf 100 m aufgerundet
+  const hi = S.top > 0 ? Math.max(S.top, lo + 300, minTop) : Math.max(isNaN(alt) ? gMin + 2000 : alt + 1000, (known.length ? Math.max(...known) : 0) + 300);
   const px = i => W * i / (NX - 1), pxe = i => W * (i + 0.5) / (NX - 1);
   const py = h => H - (h - lo) / (hi - lo) * H;
   let ts = Math.min(W * 0.045, H * 0.08);
