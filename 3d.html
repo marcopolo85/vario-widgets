@@ -31,6 +31,7 @@ const S = VA.setup('3d', 'Lufträume 3D', [
   { k: 'o', type: 'check', label: 'Berge verdecken Lufträume', def: true },
   { k: 'a', type: 'check', label: 'Lufträume sichtbar', def: true },
   { k: 'l', type: 'check', label: 'Luftraumbeschriftungen', def: false },
+  { k: 'fs', type: 'range', min: 50, max: 250, step: 10, def: 100, fmt: v => `Schriftgrösse Beschriftungen ${v} %` },
   { k: 'cmp', type: 'check', label: 'Flugrichtung = Blickrichtung (Kompass)', def: true },
 ]);
 const st = document.getElementById('st');
@@ -557,8 +558,10 @@ function overlay(p, W, H) {
   const ts = Math.max(10, Math.min(W * 0.05, H * 0.09));
   og.font = ts + FONT; og.textBaseline = 'alphabetic';
   const rr = (x, y, ww, hh, r) => { og.beginPath(); og.roundRect ? og.roundRect(x, y, ww, hh, r) : og.rect(x, y, ww, hh); og.fill(); };
+  const lts = ts * (S.fs || 100) / 100;
+  og.font = lts + FONT;
   for (const [name, q, col] of labels) {
-    const x = q[0], y = q[1];
+    const ts = lts, x = q[0], y = q[1];
     if (y < ts * 1.6 || y > H - ts * 1.4) continue;
     const tw = og.measureText(name).width;
     const l = Math.min(Math.max(x - tw / 2 - 6, 2), Math.max(2, W - tw - 14));
@@ -567,6 +570,7 @@ function overlay(p, W, H) {
     og.fillStyle = 'rgba(11,18,32,0.95)'; rr(l, top, tw + 12, bot - top, 6);
     og.fillStyle = '#fff'; og.fillText(name, l + 6, bot - ts * 0.35);
   }
+  og.font = ts + FONT;
   const s = `${p.mode} · ${Math.round(p.hdg) % 360}°`;
   og.fillStyle = 'rgba(0,0,0,0.6)'; og.fillRect(0, H - ts * 1.35, og.measureText(s).width + 8, ts * 1.35);
   og.fillStyle = '#fff'; og.fillText(s, 3, H - ts * 0.3);

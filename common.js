@@ -88,29 +88,23 @@ VA.demoSave = function (now) {
 };
 function demoUI() {
   const css = document.createElement('style');
-  css.textContent = `#va-alt{position:fixed;left:4px;top:56px;bottom:56px;width:52px;z-index:20;display:none;flex-direction:column;align-items:center;
-background:rgba(255,255,255,.78);border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.45);padding:6px 0;box-sizing:border-box;font:13px Roboto,Arial,sans-serif;color:#222}
-#va-alt input{flex:1;width:30px;margin:6px 0;writing-mode:vertical-lr;direction:rtl;-webkit-appearance:slider-vertical;appearance:slider-vertical;accent-color:#1565C0}
-#va-alt b{font-weight:600;white-space:nowrap}
-#va-demo-hint{position:fixed;top:8px;left:62px;right:60px;z-index:19;display:none;font:12px Roboto,Arial,sans-serif;color:#fff;
+  css.textContent = `#va-alt{position:fixed;left:4px;top:4px;z-index:20;display:none;pointer-events:none;font:600 13px Roboto,Arial,sans-serif;
+color:#fff;background:rgba(0,0,0,.45);border-radius:6px;padding:3px 7px}
+#va-demo-hint{position:fixed;top:30px;left:8px;right:60px;z-index:19;display:none;font:12px Roboto,Arial,sans-serif;color:#fff;
 background:rgba(0,0,0,.55);border-radius:6px;padding:4px 8px;text-align:center;pointer-events:none}
 body.va-demo{touch-action:none;user-select:none;-webkit-user-select:none}`;
   document.head.appendChild(css);
   const box = document.createElement('div'); box.id = 'va-alt';
-  const lb = document.createElement('b'), sl = document.createElement('input'), unit = document.createElement('span');
-  sl.type = 'range'; sl.min = 0; sl.max = 7000; sl.step = 10; unit.textContent = 'Höhe';
-  box.append(lb, sl, unit);
+  const lb = box;                          // nur Anzeige der Demo-Höhe, eingestellt mit 2 Fingern
   const hint = document.createElement('div'); hint.id = 'va-demo-hint';
   hint.textContent = 'Demo: Finger ↔ = drehen · Finger ↕ = vor/zurück · 2 Finger ↕ = Höhe';
   document.body.append(box, hint);
-  sl.oninput = () => { VA.demoPos().alt = +sl.value; lb.textContent = sl.value + ' m'; VA.demoSave(); };
-  sl.onchange = () => VA.demoSave(true);
   let hintUntil = 0;
   VA.demoRefresh = () => {
     const on = !!(VA.S && VA.S.demo);
-    box.style.display = on ? 'flex' : 'none';
+    box.style.display = on ? 'block' : 'none';
     document.body.classList.toggle('va-demo', on);
-    if (on) { const d = VA.demoPos(); sl.value = d.alt; lb.textContent = Math.round(d.alt) + ' m'; if (!hintUntil) hintUntil = Date.now() + 6000; }
+    if (on) { const d = VA.demoPos(); lb.textContent = Math.round(d.alt) + ' m'; if (!hintUntil) hintUntil = Date.now() + 6000; }
     hint.style.display = on && Date.now() < hintUntil ? 'block' : 'none';
   };
   setInterval(() => { if (hintUntil && Date.now() > hintUntil) hint.style.display = 'none'; }, 1000);
@@ -125,7 +119,7 @@ body.va-demo{touch-action:none;user-select:none;-webkit-user-select:none}`;
   const climb = dy => {                    // 2 Finger hoch = höher (3000 m pro Bildhöhe)
     const d = VA.demoPos();
     d.alt = Math.max(0, Math.min(7000, d.alt - dy * 3000 / Math.max(200, innerHeight)));
-    sl.value = d.alt; lb.textContent = Math.round(d.alt) + ' m';
+    lb.textContent = Math.round(d.alt) + ' m';
   };
   addEventListener('pointerdown', e => {
     if (!VA.S || !VA.S.demo || inUI(e.target)) return;
@@ -460,7 +454,7 @@ VA.setup = function (page, title, schema) {
   css.textContent = `#va-gear{position:fixed;top:4px;right:4px;width:44px;height:44px;border-radius:22px;border:0;padding:0;z-index:20;
 background:rgba(255,255,255,.8);color:#333;font-size:28px;line-height:44px;box-shadow:0 1px 4px rgba(0,0,0,.45);cursor:pointer}
 #va-panel{position:fixed;top:52px;right:4px;width:min(280px,calc(100vw - 8px));max-height:calc(100vh - 60px);z-index:30;display:none;
-overflow-y:auto;background:rgba(21,23,28,.96);color:#ECEFF4;box-sizing:border-box;border-radius:10px;box-shadow:0 3px 14px rgba(0,0,0,.6);
+overflow-y:auto;background:rgba(21,23,28,.5);color:#fff;text-shadow:0 0 3px #000,0 0 2px #000;box-sizing:border-box;border-radius:10px;
 padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrolling:touch;touch-action:pan-y}
 #va-panel .hd{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;margin-bottom:2px}
 #va-panel .hd b{cursor:pointer;font-size:18px;padding:0 4px;color:#8790A3}

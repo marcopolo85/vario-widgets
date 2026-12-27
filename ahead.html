@@ -24,6 +24,7 @@ const S = VA.setup('ahead', 'Ansicht in Flugrichtung', [
   { k: 't', type: 'check', label: 'Gelände sichtbar', def: true },
   { k: 'a', type: 'check', label: 'Lufträume sichtbar', def: true },
   { k: 'l', type: 'check', label: 'Luftraumbeschriftungen', def: true },
+  { k: 'fs', type: 'range', min: 50, max: 250, step: 10, def: 100, fmt: v => `Schriftgrösse Beschriftungen ${v} %` },
   { k: 'g', type: 'check', label: 'Höhenlinien', def: false },
   { k: 'cmp', type: 'check', label: 'Flugrichtung = Blickrichtung (Kompass)', def: true },
 ]);
@@ -115,9 +116,10 @@ function draw() {
     g.setLineDash(solid ? [] : [10, 7]); g.lineWidth = solid ? 5 : 3; g.strokeStyle = a.ccol;
     g.strokeRect(l, rt, rr2 - l, rb - rt);
     g.setLineDash([]);
-    if (S.l && rr2 - l > ts * 3 && rb - rt > ts * 1.4) {
-      const nm = a.short.slice(0, Math.max(3, Math.floor((rr2 - l) / (ts * 0.55))));
-      g.fillStyle = a.ccol; g.fillText(nm, l + 4, rt + ts * 1.1);
+    const lts = ts * (S.fs || 100) / 100;
+    if (S.l && rr2 - l > lts * 3 && rb - rt > lts * 1.4) {
+      const nm = a.short.slice(0, Math.max(3, Math.floor((rr2 - l) / (lts * 0.55))));
+      g.font = lts + FONT; g.fillStyle = a.ccol; g.fillText(nm, l + 4, rt + lts * 1.1); g.font = ts + FONT;
     }
   }
   // Gelände (Silhouette nach vorne)
