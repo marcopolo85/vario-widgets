@@ -58,8 +58,8 @@ VA.readPos = function () {
   const flyDir = !isNaN(t60) ? t60 : (!isNaN(p.trk) ? p.trk : 0);
   const comp = (VA.compass != null && Date.now() - VA.compassAt < 3000) ? VA.compass : NaN;
   const view = !VA.S || VA.S.cmp;
-  if (view && !isNaN(comp)) { p.hdg = comp; p.mode = 'Blickrichtung'; }
-  else { p.hdg = flyDir; p.mode = view ? 'Blickrichtung (kein Kompass)' : 'Flugrichtung 60 s'; }
+  if (view && !isNaN(comp)) { p.hdg = comp; p.mode = 'B'; }
+  else { p.hdg = flyDir; p.mode = view ? 'B (kein Kompass)' : 'F 60 s'; }
   p.hdg = ((p.hdg % 360) + 360) % 360;
   VA.pos = p; VA.lastReal = p;
   return p;
@@ -479,7 +479,8 @@ padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrollin
 #va-panel .lb input{flex:1;min-width:0;font:12px Roboto,Arial,sans-serif;color:#fff;background:rgba(0,0,0,.35);border:1px solid #485063;border-radius:5px;padding:3px 6px}
 #va-panel .ll{max-height:40vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
 #va-panel .ll .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#va-panel .km{color:#C9CED8;white-space:nowrap;font-size:11px}`;
+#va-panel .km{color:#C9CED8;white-space:nowrap;font-size:11px}
+#va-panel .nt{margin-top:6px;font-size:10px;line-height:13px;color:#C9CED8}#va-panel .nt a{color:#4FC3F7}`;
   document.head.appendChild(css);
   const gear = document.createElement('button'); gear.id = 'va-gear'; gear.textContent = '\u2699'; gear.title = 'Einstellungen';
   const pn = document.createElement('div'); pn.id = 'va-panel';
@@ -562,6 +563,10 @@ padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrollin
     const ft = el('div', 'ft'), rs = el('button', '', 'Standardwerte');
     rs.onclick = () => { try { localStorage.removeItem(key); } catch (e) {} location.reload(); };
     const ok2 = el('button', '', 'Fertig'); ok2.onclick = close; ft.append(rs, ok2); pn.append(ft);
+    // Hinweis (Wunsch User): keine Garantie, aktuelle Aktivierungen im DABS
+    const nt = el('div', 'nt'); nt.append('Keine Garantie auf Richtigkeit, keine zugelassene Navigationshilfe. Aktivierte Gebiete: ');
+    const ln = el('a', '', 'DABS (skybriefing)'); ln.href = 'https://www.skybriefing.com/de/dabs'; ln.target = '_blank'; ln.rel = 'noopener';
+    nt.append(ln); pn.append(nt);
   }
   gear.onclick = () => { if (pn.style.display === 'block') return close(); build(); pn.style.display = 'block'; pn.scrollTop = 0; };
   addEventListener('pointerdown', e => {          // Tippen neben das Popup schliesst es

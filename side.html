@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="de"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Seitenansicht</title>
+<style>
+html,body{margin:0;height:100%;background:#fff;overflow:hidden;font-family:Roboto,'Noto Sans',Arial,sans-serif}
+canvas{display:block;width:100vw;height:100vh}
+#st{position:fixed;top:6px;right:56px;font-size:12px;color:#c62828}
+</style>
+</head><body>
+<canvas id="c"></canvas><div id="st"></div>
+<script src="common.js"></script>
+<script>
+{
+// Nachbildung von FieldGraphs.sideView (App, Seitenansicht): eigene Position am linken Rand, Gelände und Lufträume
+// voraus bis zur Sichtweite, Gleitlinie mit der Gleitzahl der letzten 60 s (ohne Messung: Polare 37 km/h / 1,1 m/s).
+const S = VA.setup('side', 'Seitenansicht', [
+  { k: 'd', type: 'range', min: 5, max: 50, step: 5, def: 20, fmt: v => `Sichtweite ${v} km` },
+  { k: 'top', type: 'range', min: 0, max: 9000, step: 100, def: 0, fmt: v => 'Höhe bis ' + (v <= 0 ? 'auto' : v + ' m') },
+  { k: 'gi', type: 'steps', values: [50, 100, 200, 250, 500, 1000], def: 500, fmt: v => `Höhenlinien ${v} m` },
+  { type: 'kinds' },
+  { k: 't', type: 'check', label: 'Gelände', def: true },
+  { k: 'a', type: 'check', label: 'LR sichtbar', def: true },
+  { k: 'l', type: 'check', label: 'LR-Namen', def: true },
+  { k: 'g', type: 'check', label: 'Höhenlinien', def: false },
+  { k: 'cmp', type: 'check', label: 'Kompass', def: false },
+]);
+VA.inRange = (a, p) => VA.boxDist(a, p.lat, p.lon) <= S.d * 1000;          // für die LR-Liste
+const cv = document.getElementById('c'), g = cv.getContext('2d'), st = document.getElementById('st');
+const GREY = '#666666', BLUE = '#1565C0', FONT = "px Roboto,'Noto Sans',Arial,sans-serif";
+const N = 60;
+let geo = null;
+const hist = [];                         // [Zeit, lat, lon, Höhe] für die Gleitzahl der letzten 60 s
+
+function glideRatio(p) {
+  const now = Date.now();
+  if (!isNaN(p.alt)) hist.push([now, p.lat, p.lon, p.alt]);
+  while (hist.length && now - hist[0][0] > 60000) hist.shift();
+  if (hist.length > 5 && now - hist[0][0] > 20000) {
+    let d = 0;
+    for (let i = 1; i < hist.length; i++) {
+      const a = hist[i - 1], b = hist[i];
+      d += Math.hypot((b[2] - a[2]) * 111320 * Math.cos(a[1] * Math.PI / 180), (b[1] - a[1]) * 110540);
+    }
+    const loss = hist[0][3] - hist[hist.length - 1][3];
+    if (loss > 5 && d / loss > 1) return d / loss;
+  }
+  return 37 / 3.6 / 1.1;
+}
+
+function compute(p, key) {
+  const dist = S.d * 1000, kx = 111320 * Math.cos(p.lat * Math.PI / 180), rr = p.hdg * Math.PI / 180;
+  const sd = [], la = [], lo = [];
+  for (let i = 0; i <= N; i++) { const s = dist * i / N; sd.push(s); la.push(p.lat + s * Math.cos(rr) / 110540); lo.push(p.lon + s * Math.sin(rr) / kx); }
+  const gnd = sd.map((s, i) => VA.elev(la[i], lo[i]));
+  const runs = [];
+  if (S.a) for (const a of VA.airspaces) {
+    if (VA.boxDist(a, p.lat, p.lon) > dist || !VA.shown(a)) continue;
+    let i = 0;
+    while (i <= N) {
+      if (!VA.contains(a, la[i], lo[i])) { i++; continue; }
+      const s0 = i; while (i <= N && VA.contains(a, la[i], lo[i])) i++;
+      runs.push({ a, start: s0, end: i });
+    }
+  }
+  return { key, at: Date.now(), sd, gnd, runs };
+}
+
+function draw() {
+  const p = VA.readPos();
+  const dpr = window.devicePixelRatio || 1, W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const alt = p.alt, dist = S.d * 1000;
+  const key = [Math.round(p.lat * 3700), Math.round(p.lon * 2500), Math.round(p.hdg), VA.airspaces.length, VA.aspVersion, VA.terrainVersion, VA.Sver].join(',');
+  const now = Date.now();
+  if (!geo || (geo.key !== key && now - geo.at > 400) || now - geo.at > 5000) geo = compute(p, key);
+  const ld = glideRatio(p);
+
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  const known = geo.gnd.filter(x => !isNaN(x));
+  const gMin = known.length ? Math.min(...known) : (isNaN(alt) ? 0 : alt - 1000);
+  const lo = Math.max(-100, gMin - 100);
+  const minTop = isNaN(alt) ? 0 : Math.ceil((alt + 500) / 100) * 100;     // wie LR voraus: mind. Flughöhe + 500 m
+  const hi = S.top > 0 ? Math.max(S.top, lo + 300, minTop)
+    : Math.max(isNaN(alt) ? gMin + 2000 : alt + 1000, (known.length ? Math.max(...known) : 0) + 300);
+  const px = i => W * geo.sd[i] / dist;
+  const py = h => H - (h - lo) / (hi - lo) * H;
+  let ts = Math.min(W * 0.045, H * 0.08);
+  g.font = ts + FONT; g.textBaseline = 'alphabetic';
+  if (S.g) {
+    g.setLineDash([12, 8]); g.lineWidth = 3; g.strokeStyle = 'rgba(136,136,136,0.533)'; g.fillStyle = GREY;
+    const gs = S.gi || 500;
+    for (let h = Math.ceil(lo / gs) * gs; h < hi; h += gs) {
+      const y = py(h); g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
+      const t = String(Math.round(h)); g.fillText(t, W - g.measureText(t).width - 3, y - 3);
+    }
+    g.setLineDash([]);
+  }
+  const qnh = alt, isa = p.isa;
+  for (const r of geo.runs) {
+    const a = r.a, gg = geo.gnd[(r.start + r.end - 1) >> 1], gr = isNaN(gg) ? 0 : gg;
+    const low = VA.limitMsl(a.low, gr, qnh, isa), highR = VA.limitMsl(a.high, gr, qnh, isa);
+    if (low > hi || low >= highR) continue;
+    const high = Math.min(highR, hi + 100);
+    const l = px(r.start), rgt = Math.max(px(r.end - 1), l + 3), t = Math.max(0, py(high)), b = Math.min(H, py(low));
+    const wl = VA.warnLevel(a, p);
+    g.fillStyle = wl === 2 ? `rgba(${VA.LIGHT_RED},${VA.WARN_OPACITY})` : wl === 1 ? `rgba(${VA.LIGHT_YELLOW},${VA.WARN_OPACITY})` : a.ccol + '50';
+    g.fillRect(l, t, rgt - l, b - t);
+    g.lineWidth = 2; g.strokeStyle = a.ccol; g.strokeRect(l, t, rgt - l, b - t);
+    if (S.l && rgt - l > ts * 3 && b - t > ts * 1.4) {
+      g.fillStyle = a.ccol; g.fillText(a.short.slice(0, Math.max(3, Math.floor((rgt - l) / (ts * 0.55)))), l + 4, t + ts * 1.1);
+    }
+  }
+  if (S.t) {
+    g.beginPath(); g.moveTo(0, H);
+    for (let i = 0; i <= N; i++) g.lineTo(px(i), Math.max(0, Math.min(H, py(isNaN(geo.gnd[i]) ? lo : geo.gnd[i]))));
+    g.lineTo(W, H); g.closePath(); g.fillStyle = '#8D6E63'; g.fill();
+  }
+  // Gleitlinie und eigene Position am linken Rand
+  if (!isNaN(alt)) {
+    g.setLineDash([12, 8]); g.lineWidth = 3; g.strokeStyle = BLUE;
+    g.beginPath(); g.moveTo(0, py(alt)); g.lineTo(W, py(alt - dist / ld)); g.stroke(); g.setLineDash([]);
+    g.fillStyle = BLUE; g.beginPath(); g.arc(0, py(alt), 8, 0, 2 * Math.PI); g.fill();
+    ts = Math.min(W * 0.05, H * 0.09); g.font = ts + FONT; g.textAlign = 'right'; g.fillStyle = GREY;
+    g.fillText('1:' + ld.toFixed(1), W - 4, Math.max(ts * 2, Math.min(H - 4, py(alt - dist / ld))) - 6); g.textAlign = 'left';
+  }
+  ts = Math.min(W * 0.05, H * 0.09); g.font = ts + FONT;
+  const info = `${p.mode} · ${Math.round(p.hdg) % 360}° · +${Math.round(dist / 1000)} km`;
+  g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(0, H - ts * 1.35, g.measureText(info).width + 10, ts * 1.35);
+  g.fillStyle = '#fff'; g.fillText(info, 4, H - ts * 0.3);
+  if (S.t && !known.length) {
+    ts = Math.min(W * 0.07, H * 0.1); g.font = ts + FONT; g.fillStyle = GREY; g.textAlign = 'center';
+    g.fillText('Geländedaten werden geladen …', W / 2, H / 2); g.textAlign = 'left';
+  }
+  st.textContent = (VA.aspError || '') + (p.src !== 'XCTrack' ? ' ' + p.src : '');
+}
+
+VA.loadAirspaces();
+draw();
+setInterval(draw, 250);
+}
+</script>
+</body></html>
