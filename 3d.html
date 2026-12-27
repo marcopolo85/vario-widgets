@@ -24,7 +24,7 @@ const S = VA.setup('3d', 'LR 3D', [
   { k: 'mh', type: 'range', min: 0, max: ALT_MAX, step: 100, def: ALT_MAX, fmt: v => 'LR bis ' + (v >= ALT_MAX ? 'unbegrenzt' : v + ' m') },
   { k: 'nn', type: 'range', min: 0, max: 30, step: 1, def: 0, fmt: v => v === 0 ? 'Alle LR' : `Nächste ${v} LR` },
   { k: 'fov', type: 'range', min: 30, max: 120, step: 5, def: 70, fmt: v => `Blickwinkel ${v}°` },
-  { k: 'lw', type: 'range', min: 1, max: 12, step: 1, def: 3, fmt: v => `Kontur ${v} px` },
+  { k: 'lw', type: 'range', min: 0, max: 12, step: 1, def: 3, fmt: v => `Kontur ${v} px` },
   { k: 'op', type: 'range', min: 0, max: 100, step: 1, def: 16, fmt: v => `Deckkraft ${v} %` },
   { type: 'kinds' },
   { k: 't', type: 'check', label: 'Gelände', def: true },
@@ -531,12 +531,14 @@ function frame() {
     gl.useProgram(pLine); common(pLine, m, eye, 1e7);
     gl.bindBuffer(gl.ARRAY_BUFFER, vLine); lineAttrs(); lineIndex(wo.lines.length / 28);
     const lw = S.lw * density;
+    if (lw > 0) {                          // Kontur 0 px = keine Kanten, nur Flächen
     if (occlude) {
       gl.depthFunc(gl.GREATER);
       for (const i of sorted) { line(i.color, 0.22, lw * 0.5); drawLines(i); }
       gl.depthFunc(gl.LEQUAL);
     }
     for (const i of sorted) { line(0x000000, 0.45, lw + 2.2 * density); drawLines(i); line(i.color, 1, lw); drawLines(i); }
+    }
     if (S.l) for (const i of sorted) {
       let best = null;
       for (let k = 0; k < i.px.length; k++) {
