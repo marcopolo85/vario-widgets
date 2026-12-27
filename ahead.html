@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ansicht in Flugrichtung</title>
 <style>
-html,body{margin:0;height:100%;background:#fff;overflow:hidden;font-family:Roboto,Arial,sans-serif}
+html,body{margin:0;height:100%;background:#fff;overflow:hidden;font-family:Roboto,'Noto Sans',Arial,sans-serif}
 canvas{display:block;width:100vw;height:100vh}
 #st{position:fixed;top:6px;right:56px;font-size:12px;color:#c62828}
 </style>
@@ -13,8 +13,8 @@ canvas{display:block;width:100vw;height:100vh}
 <script src="common.js"></script>
 <script>
 {
-// Blick nach vorne wie durch die Windschutzscheibe (ohne Perspektive): waagrecht ±Sichtbreite, senkrecht die Höhe.
-// Einstellungen über das Zahnrad (gleich wie in der App); URL-Parameter mit gleichem Namen setzen die Startwerte.
+// Genaue Nachbildung von FieldGraphs.aheadCross (App): Blick nach vorne wie durch die Windschutzscheibe (ohne Perspektive),
+// waagrecht ±Sichtbreite, senkrecht die Höhe. Masse in Bildpunkten des Geräts wie in der App.
 const S = VA.setup('ahead', 'Ansicht in Flugrichtung', [
   { k: 'd', type: 'range', min: 5, max: 50, step: 5, def: 20, fmt: v => `Sichtweite ${v} km` },
   { k: 'top', type: 'range', min: 0, max: 9000, step: 100, def: 0, fmt: v => 'Ansicht bis ' + (v <= 0 ? 'automatisch' : v + ' m') },
@@ -24,33 +24,33 @@ const S = VA.setup('ahead', 'Ansicht in Flugrichtung', [
   { k: 't', type: 'check', label: 'Gelände sichtbar', def: true },
   { k: 'a', type: 'check', label: 'Lufträume sichtbar', def: true },
   { k: 'l', type: 'check', label: 'Luftraumbeschriftungen', def: true },
-  { k: 'g', type: 'check', label: 'Höhenlinien', def: true },
-  { k: 'cmp', type: 'check', label: 'Blickrichtung = Kompass (sonst Flugrichtung)', def: true },
+  { k: 'g', type: 'check', label: 'Höhenlinien', def: false },
+  { k: 'cmp', type: 'check', label: 'Flugrichtung = Blickrichtung (Kompass)', def: true },
 ]);
 const cv = document.getElementById('c'), g = cv.getContext('2d'), st = document.getElementById('st');
+const GREY = '#666666', BLUE = '#1565C0', FONT = "px Roboto,'Noto Sans',Arial,sans-serif";
 const NX = 61, ND = 50;
-let geo = null, geoAt = 0, geoKey = '';
+let geo = null;
 
-function compute(p) {
-  const width = S.sw * 1000, range = S.d * 1000;
+function compute(p, key) {
+  const rangeT = S.d * 1000, rangeA = S.d * 1000, width = S.sw * 1000;
   const kx = 111320 * Math.cos(p.lat * Math.PI / 180), rr = p.hdg * Math.PI / 180, pr = rr + Math.PI / 2;
   const pLat = (o, s) => p.lat + (s * Math.cos(rr) + o * Math.cos(pr)) / 110540;
   const pLon = (o, s) => p.lon + (s * Math.sin(rr) + o * Math.sin(pr)) / kx;
   const off = i => -width + 2 * width * i / (NX - 1);
-  VA.missing = 0;
   const ter = [];
   for (let i = 0; i < NX; i++) {
     let m = NaN;
-    for (let j = 0; j <= ND; j++) { const s = range * j / ND, e = VA.elev(pLat(off(i), s), pLon(off(i), s)); if (!isNaN(e) && (isNaN(m) || e > m)) m = e; }
+    for (let j = 0; j <= ND; j++) { const s = rangeT * j / ND, e = VA.elev(pLat(off(i), s), pLon(off(i), s)); if (!isNaN(e) && (isNaN(m) || e > m)) m = e; }
     ter.push(m);
   }
   const segs = [];
-  for (const a of VA.airspaces) {
-    if (!VA.shown(a) || !VA.inBox(a, p.lat, p.lon, range + width)) continue;
+  if (S.a) for (const a of VA.airspaces) {
+    if (VA.boxDist(a, p.lat, p.lon) > rangeA + width || !VA.shown(a)) continue;
     const near = [];
     for (let i = 0; i < NX; i++) {
       let r = NaN;
-      for (let j = 0; j <= ND; j++) { const s = range * j / ND; if (VA.contains(a, pLat(off(i), s), pLon(off(i), s))) { r = s; break; } }
+      for (let j = 0; j <= ND; j++) { const s = rangeA * j / ND; if (VA.contains(a, pLat(off(i), s), pLon(off(i), s))) { r = s; break; } }
       near.push(r);
     }
     let i = 0;
@@ -62,79 +62,85 @@ function compute(p) {
       let gg = VA.elev(pLat(off(mid), near[mid]), pLon(off(mid), near[mid])); if (isNaN(gg)) gg = 0;
       segs.push({ a, i0: s0, i1: i - 1, near: mn, g: gg });
     }
-    // Gleitschirm unendlich breit: Querlinie durch mich schneidet den Luftraum = Grenze schon überquert
-    let aMin = Infinity, aMax = -Infinity;
-    for (const [la, lo] of a.pts) { const al = (lo - p.lon) * kx * Math.sin(rr) + (la - p.lat) * 110540 * Math.cos(rr); aMin = Math.min(aMin, al); aMax = Math.max(aMax, al); }
-    a._crossed = aMin <= 0 && aMax >= 0;
   }
-  return { ter, segs, missing: VA.missing };
+  return { key, at: Date.now(), ter, segs };
 }
 
 function draw() {
   const p = VA.readPos();
   const dpr = window.devicePixelRatio || 1, W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
-  const key = [p.lat.toFixed(4), p.lon.toFixed(4), Math.round(p.hdg), VA.aspVersion, VA.terrainVersion, VA.Sver].join(',');
+  const alt = p.alt;
+  const width = S.sw * 1000, dist = S.d * 1000;
+  const key = [Math.round(p.lat * 3700), Math.round(p.lon * 2500), Math.round(p.hdg), VA.airspaces.length, VA.aspVersion, VA.terrainVersion, VA.Sver].join(',');
   const now = Date.now();
-  if (!geo || (key !== geoKey && now - geoAt > 400)) { geo = compute(p); geoAt = now; geoKey = key; }
-  const known = geo.ter.filter(x => !isNaN(x));
-  const alt = isNaN(p.alt) ? (known.length ? Math.min(...known) + 500 : 1000) : p.alt;
-  const gMin = known.length ? Math.min(...known) : alt - 1000;
-  const lo = Math.max(-100, gMin - 100);
-  const hi = S.top > 0 ? Math.max(S.top, lo + 300) : Math.max(alt + 1000, (known.length ? Math.max(...known) : 0) + 300);
-  const px = i => W * i / (NX - 1), py = h => H - (h - lo) / (hi - lo) * H;
+  if (!geo || (geo.key !== key && now - geo.at > 400) || now - geo.at > 5000) geo = compute(p, key);
+
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
-  const fs = Math.max(11 * dpr, Math.min(W * 0.045, H * 0.08));
-  g.font = `${fs}px Roboto,Arial,sans-serif`;
+  const known = geo.ter.filter(x => !isNaN(x));
+  const gMin = known.length ? Math.min(...known) : (isNaN(alt) ? 0 : alt - 1000);
+  const lo = Math.max(-100, gMin - 100);
+  const hi = S.top > 0 ? Math.max(S.top, lo + 300) : Math.max(isNaN(alt) ? gMin + 2000 : alt + 1000, (known.length ? Math.max(...known) : 0) + 300);
+  const px = i => W * i / (NX - 1), pxe = i => W * (i + 0.5) / (NX - 1);
+  const py = h => H - (h - lo) / (hi - lo) * H;
+  let ts = Math.min(W * 0.045, H * 0.08);
+  g.font = ts + FONT; g.textBaseline = 'alphabetic';
   // Höhenlinien
   if (S.g) {
-    const step = S.gi || 500;
-    g.setLineDash([12, 8]); g.strokeStyle = '#88888888'; g.lineWidth = 2 * dpr; g.fillStyle = '#888';
-    for (let h = Math.ceil(lo / step) * step; h < hi; h += step) {
+    g.setLineDash([12, 8]); g.lineWidth = 3; g.strokeStyle = 'rgba(136,136,136,0.533)'; g.fillStyle = GREY;
+    const gs = S.gi || 500;
+    for (let h = Math.ceil(lo / gs) * gs; h < hi; h += gs) {
       const y = py(h); g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
-      const t = String(h); g.fillText(t, W - g.measureText(t).width - 4, y - 4);
+      const t = String(Math.round(h)); g.fillText(t, W - g.measureText(t).width - 3, y - 3);
     }
   }
   // Lufträume: ferne zuerst, nahe darüber
-  if (S.a) {
-    const segs = geo.segs.slice().sort((x, y) => y.near - x.near);
-    for (const s of segs) {
-      const a = s.a, low = VA.limM(a.low, s.g), highR = VA.limM(a.high, s.g);
-      if (low > hi || low >= highR) continue;          // Gelände über der Obergrenze: dort keiner
-      const high = Math.min(highR, hi + 100);
-      const l = s.i0 === 0 ? 0 : px(s.i0) - W * 0.5 / (NX - 1);
-      const r = s.i1 === NX - 1 ? W : px(s.i1) + W * 0.5 / (NX - 1);
-      const y0 = Math.max(0, py(high)), y1 = Math.min(H, py(low));
-      const inside = VA.contains(a, p.lat, p.lon) && alt >= low && alt <= highR;
-      g.fillStyle = inside ? 'rgba(255,138,128,.55)' : a.color + '50';
-      g.fillRect(l, y0, Math.max(r - l, 3), y1 - y0);
-      g.setLineDash(a._crossed ? [] : [14 * dpr, 9 * dpr]);
-      g.strokeStyle = a.color; g.lineWidth = 3 * dpr;
-      g.strokeRect(l, y0, Math.max(r - l, 3), y1 - y0);
-      if (S.l && r - l > fs * 3 && y1 - y0 > fs * 1.4) {
-        g.fillStyle = a.color;
-        let t = a.label; while (t.length > 3 && g.measureText(t).width > r - l - 8) t = t.slice(0, -1);
-        g.fillText(t, l + 4, y0 + fs * 1.1);
-      }
+  const qnh = alt, isa = p.isa;
+  const kx = 111320 * Math.cos(p.lat * Math.PI / 180), rr = p.hdg * Math.PI / 180;
+  for (const s of geo.segs.slice().sort((x, y) => y.near - x.near)) {
+    const a = s.a;
+    const low = VA.limitMsl(a.low, s.g, qnh, isa), highR = VA.limitMsl(a.high, s.g, qnh, isa);
+    if (low > hi || low >= highR) continue;                       // Gelände über der Obergrenze: dort keiner
+    const high = Math.min(highR, hi + 100);
+    const l = s.i0 === 0 ? 0 : px(s.i0) - W * 0.5 / (NX - 1);
+    const r = s.i1 === NX - 1 ? W : pxe(s.i1);
+    const rt = Math.max(0, py(high)), rb = Math.min(H, py(low)), rr2 = Math.max(r, l + 3);
+    const wl = VA.warnLevel(a, p);
+    g.fillStyle = wl === 2 ? `rgba(${VA.LIGHT_RED},${VA.WARN_OPACITY})` : wl === 1 ? `rgba(${VA.LIGHT_YELLOW},${VA.WARN_OPACITY})` : a.ccol + '50';
+    g.fillRect(l, rt, rr2 - l, rb - rt);
+    // Gleitschirm unendlich breit: Querlinie durch mich schneidet den Luftraum = Grenze überquert (Volllinie), sonst gestrichelt
+    let aMin = Infinity, aMax = -Infinity;
+    for (const [la, ln] of a.pts) { const al = (ln - p.lon) * kx * Math.sin(rr) + (la - p.lat) * 110540 * Math.cos(rr); if (al < aMin) aMin = al; if (al > aMax) aMax = al; }
+    const solid = aMin <= 0 && aMax >= 0;
+    g.setLineDash(solid ? [] : [10, 7]); g.lineWidth = solid ? 5 : 3; g.strokeStyle = a.ccol;
+    g.strokeRect(l, rt, rr2 - l, rb - rt);
+    g.setLineDash([]);
+    if (S.l && rr2 - l > ts * 3 && rb - rt > ts * 1.4) {
+      const nm = a.short.slice(0, Math.max(3, Math.floor((rr2 - l) / (ts * 0.55))));
+      g.fillStyle = a.ccol; g.fillText(nm, l + 4, rt + ts * 1.1);
     }
   }
-  g.setLineDash([]);
   // Gelände (Silhouette nach vorne)
   if (S.t) {
     g.beginPath(); g.moveTo(0, H);
     for (let i = 0; i < NX; i++) g.lineTo(px(i), Math.max(0, Math.min(H, py(isNaN(geo.ter[i]) ? lo : geo.ter[i]))));
-    g.lineTo(W, H); g.closePath(); g.fillStyle = '#8d6e63'; g.fill();
+    g.lineTo(W, H); g.closePath(); g.fillStyle = '#8D6E63'; g.fill();
   }
   // eigene Position in der Mitte
-  g.setLineDash([12, 8]); g.strokeStyle = '#999'; g.lineWidth = 2 * dpr;
-  g.beginPath(); g.moveTo(W / 2, 0); g.lineTo(W / 2, H); g.stroke(); g.setLineDash([]);
-  g.fillStyle = '#1976d2'; g.beginPath(); g.arc(W / 2, py(alt), 8 * dpr, 0, 2 * Math.PI); g.fill();
-  // Richtung unten links
-  const fs2 = Math.max(11 * dpr, Math.min(W * 0.05, H * 0.09)); g.font = `${fs2}px Roboto,Arial,sans-serif`;
-  const info = `${VA.dirTxt(p)} · ±${S.sw} km · bis ${S.d} km`;
-  g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, H - fs2 * 1.35, g.measureText(info).width + 10, fs2 * 1.35);
-  g.fillStyle = '#fff'; g.fillText(info, 4, H - fs2 * 0.3);
-  st.textContent = (VA.aspError || '') + (p.src !== 'XCTrack' ? ' ' + p.src : '') + (geo.missing && !known.length ? ' · Gelände lädt …' : '');
+  const x0 = W / 2;
+  g.setLineDash([12, 8]); g.lineWidth = 3; g.strokeStyle = GREY;
+  g.beginPath(); g.moveTo(x0, 0); g.lineTo(x0, H); g.stroke(); g.setLineDash([]);
+  if (!isNaN(alt)) { g.fillStyle = BLUE; g.beginPath(); g.arc(x0, py(alt), 8, 0, 2 * Math.PI); g.fill(); }
+  // Richtung und Bereich unten
+  ts = Math.min(W * 0.05, H * 0.09); g.font = ts + FONT;
+  const info = `${p.mode} · ${Math.round(p.hdg) % 360}° · ±${Math.round(width / 1000)} km · bis ${Math.round(dist / 1000)} km`;
+  g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(0, H - ts * 1.35, g.measureText(info).width + 10, ts * 1.35);
+  g.fillStyle = '#fff'; g.fillText(info, 4, H - ts * 0.3);
+  if (S.t && !known.length) {
+    ts = Math.min(W * 0.07, H * 0.1); g.font = ts + FONT; g.fillStyle = GREY; g.textAlign = 'center';
+    g.fillText('Geländedaten werden geladen …', W / 2, H / 2); g.textAlign = 'left';
+  }
+  st.textContent = (VA.aspError || '') + (p.src !== 'XCTrack' ? ' ' + p.src : '');
 }
 
 VA.loadAirspaces();

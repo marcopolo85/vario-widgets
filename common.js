@@ -1,8 +1,8 @@
-// Gemeinsamer Teil der Website-Widgets (Ansicht in Flugrichtung, Lufträume 3D).
+// Gemeinsamer Teil der Website-Widgets (Ansicht in Flugrichtung, Lufträume 3D) – nachgebaut nach der Vario-App.
 // Position: XCTrack.getLocation() (XCTrack-Option „Allow web page to access XCTrack data“),
 // sonst URL-Parameter lat/lng/alt/hdg, sonst Browser-Ortung, sonst Demo.
-// Blickrichtung: Kompass (Magnetsensor) des Handys, sonst Flugrichtung.
-// Lufträume: airspace.txt (SHV, OpenAir, Meter) neben der Seite. Gelände: Terrain Tiles (Terrarium, Zoom 11).
+// Blickrichtung: Kompass (Magnetsensor) des Handys, sonst Flugrichtung der letzten 60 s.
+// Lufträume: airspace.txt (SHV, OpenAir, Meter) neben der Seite. Gelände: Terrain Tiles (Terrarium, Zoom 11) wie in der App.
 'use strict';
 const VA = {};
 
@@ -10,9 +10,19 @@ VA.q = new URLSearchParams(location.search);
 VA.num = (k, d) => { const v = parseFloat(VA.q.get(k)); return isNaN(v) ? d : v; };
 
 // ---------------- Position und Richtung ----------------
-// p.hdg = Blickrichtung: Kompass des Handys (Einstellung „Blickrichtung = Kompass“), sonst Flugrichtung (GPS-Kurs)
-VA.pos = null;          // {lat, lon, alt, hdg, trk, hsrc, src}
-let lastTrk = 0, geoOn = false;
+// p.hdg = angezeigte Richtung, p.mode = Text wie in der App („Blickrichtung“, „Blickrichtung (kein Kompass)“, „Flugrichtung 60 s“)
+VA.pos = null;
+let geoOn = false;
+const trkHist = [];                                    // [Zeit, Kurs] fuer die Flugrichtung der letzten 60 s
+function track60() {
+  const now = Date.now();
+  while (trkHist.length && now - trkHist[0][0] > 60000) trkHist.shift();
+  if (!trkHist.length) return NaN;
+  let sx = 0, sy = 0;
+  for (const [, t] of trkHist) { sx += Math.sin(t * Math.PI / 180); sy += Math.cos(t * Math.PI / 180); }
+  if (Math.hypot(sx, sy) < 1e-6) return NaN;
+  return (Math.atan2(sx, sy) * 180 / Math.PI + 360) % 360;
+}
 VA.readPos = function () {
   let p = null;
   try {
@@ -20,29 +30,32 @@ VA.readPos = function () {
       const j = JSON.parse(XCTrack.getLocation());
       if (j && j.lat != null && j.lon != null) {
         const spd = j.speedGps ?? 0;
-        p = { lat: j.lat, lon: j.lon, alt: j.altGps ?? NaN, trk: (spd >= 1.5 && j.bearingGps != null) ? j.bearingGps : null, xhd: j.heading, src: 'XCTrack' };
+        p = { lat: j.lat, lon: j.lon, alt: j.altGps ?? NaN, isa: j.stdBaroAlt ?? NaN, speed: spd,
+          trk: (spd >= 1.5 && j.bearingGps != null) ? j.bearingGps : NaN, src: 'XCTrack' };
       }
     }
   } catch (e) {}
   if (!p && VA.q.has('lat') && (VA.q.has('lng') || VA.q.has('lon')))
-    p = { lat: VA.num('lat', 0), lon: VA.num('lng', VA.num('lon', 0)), alt: VA.num('alt', NaN), trk: VA.num('hdg', 0), src: 'URL' };
+    p = { lat: VA.num('lat', 0), lon: VA.num('lng', VA.num('lon', 0)), alt: VA.num('alt', NaN), isa: NaN, speed: 10, trk: VA.num('hdg', 0), src: 'URL' };
   if (!p && !geoOn && navigator.geolocation) {
     geoOn = true;
     try {
       navigator.geolocation.watchPosition(q => {
         const c = q.coords;
-        VA.geo = { lat: c.latitude, lon: c.longitude, alt: c.altitude ?? NaN,
-          trk: (c.heading != null && !isNaN(c.heading) && (c.speed ?? 0) >= 1.5) ? c.heading : null, src: 'GPS' };
+        VA.geo = { lat: c.latitude, lon: c.longitude, alt: c.altitude ?? NaN, isa: NaN, speed: c.speed ?? 0,
+          trk: (c.heading != null && !isNaN(c.heading) && (c.speed ?? 0) >= 1.5) ? c.heading : NaN, src: 'GPS' };
       }, () => {}, { enableHighAccuracy: true, maximumAge: 2000 });
     } catch (e) {}
   }
   if (!p && VA.geo) p = Object.assign({}, VA.geo);
-  if (!p) p = { lat: 47.135, lon: 9.10, alt: 1500, trk: 250, src: 'Demo (keine Position)' };
-  if (p.trk != null) lastTrk = p.trk;
-  const fresh = VA.compass != null && Date.now() - VA.compassAt < 3000;
-  const comp = fresh ? VA.compass : (p.xhd != null ? p.xhd : null);
-  if ((!VA.S || VA.S.cmp) && comp != null) { p.hdg = comp; p.hsrc = 'Blickrichtung'; }
-  else { p.hdg = p.trk ?? lastTrk; p.hsrc = 'Flugrichtung'; }
+  if (!p) p = { lat: 47.135, lon: 9.10, alt: 1500, isa: NaN, speed: 10, trk: 250, src: 'Demo (keine Position)' };
+  if (!isNaN(p.trk)) trkHist.push([Date.now(), p.trk]);
+  const t60 = track60();
+  const flyDir = !isNaN(t60) ? t60 : (!isNaN(p.trk) ? p.trk : 0);
+  const comp = (VA.compass != null && Date.now() - VA.compassAt < 3000) ? VA.compass : NaN;
+  const view = !VA.S || VA.S.cmp;
+  if (view && !isNaN(comp)) { p.hdg = comp; p.mode = 'Blickrichtung'; }
+  else { p.hdg = flyDir; p.mode = view ? 'Blickrichtung (kein Kompass)' : 'Flugrichtung 60 s'; }
   p.hdg = ((p.hdg % 360) + 360) % 360;
   VA.pos = p;
   return p;
@@ -81,7 +94,7 @@ addEventListener('click', () => {                                               
   if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) DeviceOrientationEvent.requestPermission().catch(() => {});
 }, { once: true });
 
-// ---------------- Gelände ----------------
+// ---------------- Gelände (wie Terrain.kt) ----------------
 const Z = 11, tiles = new Map(), pending = new Set(), failed = new Map();
 VA.tileXY = (lat, lon) => {
   const n = 1 << Z, r = lat * Math.PI / 180;
@@ -91,7 +104,7 @@ VA.terrainVersion = 0;
 function loadTile(tx, ty) {
   const k = tx + ',' + ty;
   if (tiles.has(k) || pending.has(k) || Date.now() - (failed.get(k) || 0) < 60000) return;
-  if (pending.size > 12) return;
+  if (pending.size > 16) return;
   pending.add(k);
   const im = new Image();
   im.crossOrigin = 'anonymous';
@@ -99,7 +112,7 @@ function loadTile(tx, ty) {
     const c = document.createElement('canvas'); c.width = c.height = 256;
     const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0);
     const d = g.getImageData(0, 0, 256, 256).data, h = new Int16Array(65536);
-    for (let i = 0; i < 65536; i++) h[i] = Math.max(-500, Math.min(9000, d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768));
+    for (let i = 0; i < 65536; i++) h[i] = Math.max(-500, Math.min(9000, Math.round(d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768)));
     tiles.set(k, h); pending.delete(k); VA.terrainVersion++;
     if (tiles.size > 260) tiles.delete(tiles.keys().next().value);
   };
@@ -108,101 +121,189 @@ function loadTile(tx, ty) {
 }
 VA.missing = 0;
 VA.elev = function (lat, lon) {
-  const t = VA.tileXY(lat, lon), tx = Math.floor(t[0]), ty = Math.floor(t[1]);
+  const n = 2048, r = lat * Math.PI / 180;
+  const fx = (lon + 180) / 360 * n, fy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n;
+  const tx = Math.floor(fx), ty = Math.floor(fy);
   const h = tiles.get(tx + ',' + ty);
   if (!h) { loadTile(tx, ty); VA.missing++; return NaN; }
-  const px = Math.min(255, Math.max(0, Math.floor((t[0] - tx) * 256))), py = Math.min(255, Math.max(0, Math.floor((t[1] - ty) * 256)));
+  const px = Math.min(255, Math.max(0, Math.floor((fx - tx) * 256))), py = Math.min(255, Math.max(0, Math.floor((fy - ty) * 256)));
   return h[py * 256 + px];
 };
 
-// ---------------- Lufträume (OpenAir) ----------------
+// ---------------- Lufträume (OpenAir wie OpenAir.kt) ----------------
 VA.airspaces = [];
 VA.aspVersion = 0;
-function parseLL(s) {
-  const m = s.match(/(\d+):(\d+):(\d+(?:\.\d+)?)\s*([NS])\s*(\d+):(\d+):(\d+(?:\.\d+)?)\s*([EW])/);
-  if (!m) return null;
-  let la = +m[1] + m[2] / 60 + m[3] / 3600, lo = +m[5] + m[6] / 60 + m[7] / 3600;
-  if (m[4] === 'S') la = -la; if (m[8] === 'W') lo = -lo;
+const NM = 1852, R_EARTH = 6371000;
+const KNOWN_TYPES = new Set(['CTR', 'TMA', 'CTA', 'AWY', 'TIZ', 'TIA', 'RMZ', 'TMZ', 'ATZ', 'FIZ', 'LTA', 'UTA', 'GLD', 'PJE', 'MATZ', 'FIR']);
+const FREQ_END = /[\s(\[-]*\b(1[0-3]\d[.,]\d{1,3})\s*[)\]]?\s*(?:MHz)?\s*$/i;
+const COORD = /(\d+):(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?\s*([NS])\s*,?\s*(\d+):(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?\s*([EW])/gi;
+function toLL(m) {
+  let la = +m[1] + m[2] / 60 + (m[3] ? +m[3] : 0) / 3600, lo = +m[5] + m[6] / 60 + (m[7] ? +m[7] : 0) / 3600;
+  if (/s/i.test(m[4])) la = -la; if (/w/i.test(m[8])) lo = -lo;
   return [la, lo];
 }
-function parseLim(s) {
-  s = s.trim().toUpperCase();
-  if (/^(GND|SFC)/.test(s)) return { ref: 'GND', m: 0, t: 'GND' };
-  if (/^UNL/.test(s)) return { ref: 'UNL', m: 1e6, t: 'UNL' };
-  let m = s.match(/^FL\s*(\d+)/); if (m) return { ref: 'FL', m: +m[1] * 30.48, t: 'FL' + m[1] };
-  m = s.match(/^(\d+(?:\.\d+)?)\s*(M|FT|F)?\s*(AGL|GND|AMSL|MSL)?/);
-  if (m) {
-    const v = +m[1] * (m[2] === 'M' ? 1 : 0.3048);
-    const agl = m[3] === 'AGL' || m[3] === 'GND';
-    return { ref: agl ? 'AGL' : 'AMSL', m: v, t: Math.round(v) + 'm' + (agl ? ' AGL' : '') };
-  }
-  return { ref: 'AMSL', m: 0, t: s };
+function coord(s) { COORD.lastIndex = 0; const m = COORD.exec(s); return m ? toLL(m) : null; }
+const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
+function gDist(la1, lo1, la2, lo2) {
+  const p1 = rad(la1), p2 = rad(la2), dp = p2 - p1, dl = rad(lo2 - lo1);
+  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R_EARTH * Math.asin(Math.sqrt(a));
 }
-function arcPts(c, a, b, dir, out) {          // Bogen um c von a nach b (dir +1 = Uhrzeigersinn)
-  const kx = 111320 * Math.cos(c[0] * Math.PI / 180), ky = 110540;
-  const ang = p => Math.atan2((p[1] - c[1]) * kx, (p[0] - c[0]) * ky);   // 0 = Nord, im Uhrzeigersinn
-  const r = Math.hypot((a[1] - c[1]) * kx, (a[0] - c[0]) * ky);
-  let a0 = ang(a), a1 = ang(b), d = a1 - a0;
-  if (dir > 0) { while (d <= 0) d += 2 * Math.PI; } else { while (d >= 0) d -= 2 * Math.PI; }
-  const n = Math.max(4, Math.ceil(Math.abs(d) / (Math.PI / 36)));
-  for (let i = 0; i <= n; i++) { const t = a0 + d * i / n; out.push([c[0] + r * Math.cos(t) / ky, c[1] + r * Math.sin(t) / kx]); }
+function gBearing(la1, lo1, la2, lo2) {
+  const p1 = rad(la1), p2 = rad(la2), dl = rad(lo2 - lo1);
+  return (deg(Math.atan2(Math.sin(dl) * Math.cos(p2), Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl))) + 360) % 360;
+}
+function gDest(la, lo, d, b) {
+  const p1 = rad(la), l1 = rad(lo), br = rad(b), dr = d / R_EARTH;
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(dr) + Math.cos(p1) * Math.sin(dr) * Math.cos(br));
+  const l2 = l1 + Math.atan2(Math.sin(br) * Math.sin(dr) * Math.cos(p1), Math.cos(dr) - Math.sin(p1) * Math.sin(p2));
+  return [deg(p2), deg(l2)];
+}
+function arc(cLat, cLon, r, a1, a2, cw, out) {
+  if (isNaN(cLat)) return;
+  let span = cw ? (a2 - a1 + 360) % 360 : (a1 - a2 + 360) % 360;
+  if (span === 0) span = 360;
+  const steps = Math.max(2, Math.floor(span / 5));
+  for (let k = 0; k <= steps; k++) {
+    if (span === 360 && k === steps) break;
+    out.push(gDest(cLat, cLon, r, cw ? a1 + span * k / steps : a1 - span * k / steps));
+  }
+}
+function parseAlt(s0) {
+  const s = s0.toUpperCase().trim();
+  if (!s) return { ref: 'GND', m: 0 };
+  if (s.startsWith('UNL')) return { ref: 'UNL', m: 1e9 };
+  let f = s.match(/FL\s*(\d+)/); if (f) return { ref: 'FL', m: +f[1] * 100 * 0.3048 };
+  const m = s.match(/(\d+(?:\.\d+)?)\s*(MTR|FT|M|F)?(?![A-Z])/);
+  if (!m || ((s.startsWith('GND') || s.startsWith('SFC')) && +m[1] === 0)) return { ref: 'GND', m: 0 };
+  const v = +m[1], meters = (m[2] || '').startsWith('M') ? v : v * 0.3048;
+  const agl = /AGL|GND|SFC|ASFC/.test(s);
+  if (agl && v === 0) return { ref: 'GND', m: 0 };
+  return { ref: agl ? 'AGL' : 'AMSL', m: meters };
 }
 VA.parseOpenAir = function (txt) {
-  const list = []; let cur = null, center = null, dir = 1;
-  const flush = () => { if (cur && cur.pts.length >= 3) list.push(cur); cur = null; };
-  for (let line of txt.split(/\r?\n/)) {
-    line = line.trim(); if (!line || line[0] === '*') continue;
-    const cmd = line.split(/\s+/)[0], rest = line.slice(cmd.length).trim();
-    if (cmd === 'AC') { flush(); cur = { cls: rest, name: '', low: null, high: null, pts: [] }; center = null; dir = 1; }
-    else if (!cur) continue;
-    else if (cmd === 'AN') cur.name = rest.replace(/\s+\d{3}\.\d{2,3}.*$/, '');
-    else if (cmd === 'AL') cur.low = parseLim(rest);
-    else if (cmd === 'AH') cur.high = parseLim(rest);
-    else if (cmd === 'DP') { const p = parseLL(rest); if (p) cur.pts.push(p); }
-    else if (cmd === 'V') {
-      if (/^D\s*=\s*-/.test(rest)) dir = -1; else if (/^D\s*=\s*\+/.test(rest)) dir = 1;
-      else if (/^X\s*=/.test(rest)) center = parseLL(rest);
+  const out = [];
+  let name = '', cls = '', type = '', low = { ref: 'GND', m: 0 }, high = { ref: 'UNL', m: 1e9 }, pts = [], cLat = NaN, cLon = NaN, cw = true, open = false;
+  const finish = () => {
+    if (open && pts.length >= 3) {
+      const a = pts[0], b = pts[pts.length - 1];
+      if (Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7) pts.pop();
+      if (pts.length >= 3) out.push({ name: name || '?', cls, type, low, high, pts });
     }
-    else if (cmd === 'DB' && center) { const [s, e] = rest.split(','); const a = parseLL(s), b = parseLL(e); if (a && b) arcPts(center, a, b, dir, cur.pts); }
-    else if (cmd === 'DC' && center) {
-      const r = parseFloat(rest) * 1852, kx = 111320 * Math.cos(center[0] * Math.PI / 180);
-      for (let i = 0; i < 72; i++) { const t = i / 72 * 2 * Math.PI; cur.pts.push([center[0] + r * Math.cos(t) / 110540, center[1] + r * Math.sin(t) / kx]); }
-    }
+    pts = []; name = ''; cls = ''; type = ''; low = { ref: 'GND', m: 0 }; high = { ref: 'UNL', m: 1e9 }; cw = true; open = false;
+  };
+  for (const raw of txt.split(/\r?\n/)) {
+    const line = raw.split('*')[0].trim();
+    if (line.length < 2) continue;
+    const sp = line.indexOf(' '), cmd = (sp < 0 ? line : line.slice(0, sp)).toUpperCase(), arg = sp < 0 ? '' : line.slice(sp + 1).trim();
+    try {
+      if (cmd === 'AC') { finish(); open = true; cls = arg.toUpperCase(); }
+      else if (cmd === 'AN') name = arg;
+      else if (cmd === 'AY') type = arg.toUpperCase();
+      else if (cmd === 'AL') low = parseAlt(arg);
+      else if (cmd === 'AH') high = parseAlt(arg);
+      else if (cmd === 'DP') { const c = coord(arg); if (c) pts.push(c); }
+      else if (cmd === 'V') {
+        const k = arg.split('=')[0].trim().toUpperCase(), v = arg.slice(arg.indexOf('=') + 1).trim();
+        if (k === 'D') cw = !v.startsWith('-');
+        if (k === 'X') { const c = coord(v); if (c) { cLat = c[0]; cLon = c[1]; } }
+      }
+      else if (cmd === 'DC') arc(cLat, cLon, parseFloat(arg.replace(',', '.')) * NM, 0, 360, true, pts);
+      else if (cmd === 'DA') { const p = arg.split(',').map(x => parseFloat(x)); arc(cLat, cLon, p[0] * NM, p[1], p[2], cw, pts); }
+      else if (cmd === 'DB') {
+        COORD.lastIndex = 0; const ms = [...arg.matchAll(COORD)];
+        if (ms.length === 2) {
+          const a = toLL(ms[0]), b = toLL(ms[1]);
+          arc(cLat, cLon, gDist(cLat, cLon, a[0], a[1]), gBearing(cLat, cLon, a[0], a[1]), gBearing(cLat, cLon, b[0], b[1]), cw, pts);
+          pts.push(b);
+        }
+      }
+    } catch (e) {}
   }
-  flush();
-  for (const a of list) {
-    a.low = a.low || { ref: 'GND', m: 0, t: 'GND' }; a.high = a.high || { ref: 'UNL', m: 1e6, t: 'UNL' };
+  finish();
+  for (const a of out) {
     let s = 90, n = -90, w = 180, e = -180;
     for (const [la, lo] of a.pts) { s = Math.min(s, la); n = Math.max(n, la); w = Math.min(w, lo); e = Math.max(e, lo); }
     a.box = [s, n, w, e];
-    a.label = VA.short(a);
-    a.color = VA.color(a.cls, a.name);
+    a.typeText = VA.typeText(a);
+    a.title = VA.titleText(a);
+    a.short = VA.aspShort(a.title);
     a.kind = VA.kindOf(a);
+    a.ccol = VA.clsColor(a.cls);          // Farbe in der Ansicht in Flugrichtung (Airspaces.color)
+    a.kcol = VA.kindColor(a);             // Farbe in 3D (AspFilter.color)
   }
-  return list;
+  return out;
 };
+VA.typeText = a => {
+  if (a.type) return a.type.toUpperCase();
+  const w = a.name.trim().split(' ')[0].toUpperCase();
+  if (KNOWN_TYPES.has(w)) return w;
+  return (a.cls.length === 1 && a.cls >= 'A' && a.cls <= 'G') ? '' : a.cls;
+};
+VA.titleText = a => {
+  const t = a.typeText, s = a.name.trim(), m = s.match(FREQ_END);
+  const n = (m ? s.slice(0, m.index).trim() : s) || s;
+  return (!t || n.toUpperCase().startsWith(t)) ? n : t + ' ' + n;
+};
+// Kurzname wie AspShort.of (z. B. „CTA Zürich/Mittelland“ -> „CTA ZRH ML“)
+const ABBR = { zurich: 'ZRH', zuerich: 'ZRH', kloten: 'ZRH', mittelland: 'ML', geneve: 'GVA', genf: 'GVA', geneva: 'GVA',
+  bern: 'BRN', belp: 'BRN', basel: 'BSL', mulhouse: 'MLH', lugano: 'LUG', agno: 'LUG', sion: 'SIO', sitten: 'SIO',
+  emmen: 'EMM', payerne: 'PAY', meiringen: 'MEI', grenchen: 'GRE', buochs: 'BUO', alpnach: 'ALP',
+  locarno: 'LOC', samedan: 'SAM', altenrhein: 'ACH', dubendorf: 'DUB', duebendorf: 'DUB', lausanne: 'LSN',
+  interlaken: 'INT', mollis: 'MOL', birrfeld: 'BIR', langenthal: 'LAN', bressaucourt: 'BRS', eplatures: 'EPL',
+  nord: 'N', north: 'N', sud: 'S', sued: 'S', south: 'S', ost: 'E', east: 'E', est: 'E',
+  west: 'W', ouest: 'W', ovest: 'W', sector: 'S', sektor: 'S', sankt: 'ST', saint: 'ST' };
+const DROP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'di', 'da', 'der', 'die', 'das', 'von', 'and', 'et', 'und']);
+VA.aspShort = title => {
+  const clean = title.replace(/\([^)]*\)/g, ' ').trim(), out = [];
+  for (const raw of clean.split(/[\s/,]+/)) {
+    if (!raw) continue;
+    if (/^[A-Z]{2}-[A-Z]\d*[A-Z]?$/.test(raw.toUpperCase())) { out.push(raw.toUpperCase()); continue; }
+    for (const w of raw.split('-')) {
+      if (!w) continue;
+      const key = w.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\.+$/, '');
+      if (DROP.has(key)) {}
+      else if (ABBR[key]) out.push(ABBR[key]);
+      else if (!out.length && KNOWN_TYPES.has(w.toUpperCase())) out.push(w.toUpperCase());
+      else if (/\d/.test(w) || w.length <= 4) out.push(w.toUpperCase());
+      else out.push(key.slice(0, 3).toUpperCase());
+    }
+  }
+  return out.join(' ') || title.trim();
+};
+const hex = c => '#' + (c & 0xFFFFFF).toString(16).padStart(6, '0');
+VA.clsColor = cls => hex({ CTR: 0xD32F2F, R: 0xE65100, P: 0xE65100, Q: 0xE65100, DANGER: 0xE65100, PROHIBITED: 0xE65100, RESTRICTED: 0xE65100,
+  A: 0x1565C0, B: 0x1565C0, C: 0x1565C0, D: 0x1565C0, TMA: 0x1565C0, CTA: 0x1565C0, E: 0x6A1B9A, F: 0x6A1B9A, G: 0x6A1B9A,
+  W: 0x2E7D32, WILDLIFE: 0x2E7D32, GP: 0x2E7D32 }[cls] ?? 0x546E7A);
+
+// Luftraumtypen wie AspFilter.Kind: Kennung, Name, Farbe, standardmässig sichtbar
+VA.KINDS = [['CTR', 'CTR', 0xFF3B5C, true], ['TMA', 'TMA', 0x00D1FF, true], ['CTA', 'CTA / AWY', 0x9C7BFF, true], ['HELIPORT', 'Heliport', 0xFFA3DF, true],
+  ['LSR', 'LS-R', 0xFF7A00, true], ['LSD', 'LS-D', 0xFFD400, true], ['ZONE', 'FIZ / RMZ', 0x00F5B8, true],
+  ['GLIDER', 'Segelflug', 0x37E26B, false], ['WILDLIFE', 'Wildschutz', 0xB6E800, false]];
+VA.kindOf = a => {
+  const n = a.name.toUpperCase(), t = a.typeText, c = a.cls.toUpperCase();
+  if (n.includes('WILD') || n.includes('VOGEL') || n.includes('WSZ')) return 'WILDLIFE';
+  if (n.includes('HELI') || t === 'HELIPORT') return 'HELIPORT';
+  if (c === 'CTR' || t === 'CTR' || t === 'AIRFIELD') return 'CTR';
+  if (['FIZ', 'RMZ', 'TMZ'].includes(c) || ['FIZ', 'RMZ', 'TMZ'].includes(t)) return 'ZONE';
+  if (['W', 'GSEC', 'GLIDING'].includes(c) || t === 'W') return 'GLIDER';
+  if (['Q', 'DANGER'].includes(c) || t === 'Q') return 'LSD';
+  if (['CTA', 'AWY'].includes(t) || ['CTA', 'AWY'].includes(c) || n.includes('AWY') || n.startsWith('CTA')) return 'CTA';
+  if (['A', 'B', 'C', 'D', 'E', 'TMA'].includes(c) || t === 'TMA') return 'TMA';
+  return 'LSR';
+};
+VA.kindColor = a => {
+  const k = a.kind || VA.kindOf(a);
+  if (k === 'TMA') return { D: 0x00D1FF, C: 0x4C8DFF }[a.cls.toUpperCase()] ?? 0x9C7BFF;
+  return VA.KINDS.find(x => x[0] === k)[2];
+};
+VA.shown = a => !VA.S || !VA.S.kindsOff.includes(a.kind);
+
 VA.loadAirspaces = async function () {
   try {
     const r = await fetch('airspace.txt', { cache: 'no-cache' });
     VA.airspaces = VA.parseOpenAir(await r.text()); VA.aspVersion++;
   } catch (e) { VA.aspError = 'Luftraumdatei nicht geladen'; }
-};
-VA.color = (cls, name) => {
-  if (cls === 'CTR' || /^CTR/.test(name)) return '#d32f2f';
-  if (['R', 'P', 'Q'].includes(cls)) return '#e65100';
-  if (/AWY|CTA/.test(name)) return '#7e57c2';
-  return '#1565c0';
-};
-const ABBR = { zurich: 'ZRH', mittelland: 'ML', geneva: 'GVA', geneve: 'GVA', bern: 'BRN', basel: 'BSL', lugano: 'LUG', sion: 'SIO',
-  emmen: 'EMM', payerne: 'PAY', meiringen: 'MEI', grenchen: 'GRE', buochs: 'BUO', alpnach: 'ALP', locarno: 'LOC', samedan: 'SAM',
-  altenrhein: 'ACH', dubendorf: 'DUB', lausanne: 'LSN', alps: 'Alps', jura: 'J', plateau: 'PL' };
-VA.short = a => {
-  const pre = ['R', 'P', 'Q', 'D'].includes(a.cls) ? a.cls + ' ' : '';
-  return pre + a.name.split(/\s+/).map(w => ABBR[w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')] || w).join(' ').replace(/\//g, ' ');
-};
-VA.inBox = (a, lat, lon, m) => {
-  const dl = m / 110540, dk = m / (111320 * Math.cos(lat * Math.PI / 180));
-  return lat >= a.box[0] - dl && lat <= a.box[1] + dl && lon >= a.box[2] - dk && lon <= a.box[3] + dk;
 };
 VA.contains = (a, lat, lon) => {
   if (lat < a.box[0] || lat > a.box[1] || lon < a.box[2] || lon > a.box[3]) return false;
@@ -212,44 +313,58 @@ VA.contains = (a, lat, lon) => {
   }
   return ins;
 };
-// horizontale Distanz zum Luftraum in m (0 = darin), genähert über die Eckpunkte
-VA.dist = (a, lat, lon) => {
-  if (VA.contains(a, lat, lon)) return 0;
-  const kx = 111320 * Math.cos(lat * Math.PI / 180); let d = Infinity;
-  for (const [la, lo] of a.pts) d = Math.min(d, Math.hypot((la - lat) * 110540, (lo - lon) * kx));
-  return d;
+VA.boxDist = (a, la, lo) => {
+  const dLat = la < a.box[0] ? a.box[0] - la : la > a.box[1] ? la - a.box[1] : 0;
+  const dLon = lo < a.box[2] ? a.box[2] - lo : lo > a.box[3] ? lo - a.box[3] : 0;
+  return Math.hypot(dLat * 110540, dLon * 111320 * Math.cos(rad(la)));
 };
-// Grenze in m ü. M.; g = Gelände an der Stelle
-VA.limM = (l, g) => l.ref === 'GND' ? g : l.ref === 'AGL' ? g + l.m : l.ref === 'UNL' ? 1e6 : l.m;
+function edgeDist(a, la, lo, ky) {
+  const kx = 111320 * Math.cos(rad(la)); let best = Infinity; const p = a.pts;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const ax = (p[j][1] - lo) * kx, ay = (p[j][0] - la) * ky, bx = (p[i][1] - lo) * kx, by = (p[i][0] - la) * ky;
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    const t = l2 === 0 ? 0 : Math.min(1, Math.max(0, -(ax * dx + ay * dy) / l2));
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+VA.distanceToEdge = (a, la, lo) => edgeDist(a, la, lo, 110540);
+VA.dist = (a, la, lo) => VA.contains(a, la, lo) ? 0 : edgeDist(a, la, lo, 111320);     // AspFilter.distance
+// Grenze in m ü. M. zum Zeichnen (FL über die QNH-Höhe korrigiert, wenn die Druckhöhe bekannt ist)
+VA.limitMsl = (l, g, qnh, isa) => l.ref === 'GND' ? g : l.ref === 'AGL' ? g + l.m : l.ref === 'UNL' ? 1e9 :
+  l.ref === 'FL' ? ((isNaN(qnh) || isNaN(isa)) ? l.m : l.m + (qnh - isa)) : l.m;
 
-// Luftraumtypen wie in der App (AspFilter.Kind): Kennung, Name, standardmässig sichtbar
-VA.KINDS = [['CTR', 'CTR', true], ['TMA', 'TMA', true], ['CTA', 'CTA / AWY', true], ['HELI', 'Heliport', true], ['LSR', 'LS-R', true],
-  ['LSD', 'LS-D', true], ['ZONE', 'FIZ / RMZ', true], ['GLIDER', 'Segelflug', false], ['WILD', 'Wildschutz', false]];
-VA.kindOf = a => {
-  const n = a.name.toUpperCase(), c = a.cls.toUpperCase();
-  if (/WILDSCHUTZ|WILDRUHE|VOGEL|\bWSZ\b/.test(n)) return 'WILD';
-  if (/HELI/.test(n)) return 'HELI';
-  if (c === 'CTR') return 'CTR';
-  if (['FIZ', 'RMZ', 'TMZ'].includes(c) || /\b(FIZ|RMZ|TMZ)\b/.test(n)) return 'ZONE';
-  if (['W', 'GSEC', 'GLIDING'].includes(c)) return 'GLIDER';
-  if (['Q', 'DANGER'].includes(c)) return 'LSD';
-  if (['CTA', 'AWY'].includes(c) || /AWY/.test(n) || n.startsWith('CTA')) return 'CTA';
-  if (['A', 'B', 'C', 'D', 'E', 'TMA'].includes(c)) return 'TMA';
-  return 'LSR';
+// Warnstufe wie AirspaceWarner (2 = drin, 1 = näher als 500 m horizontal / 100 m vertikal), nur für die gezeigten Lufträume
+VA.WARN_H = 500; VA.WARN_V = 100; VA.WARN_OPACITY = 0.4;      // Einstellungen der App: 500 m, 100 m, Transparenz 60 %
+VA.warnLevel = function (a, p) {
+  if (isNaN(p.alt)) return 0;
+  const qnh = p.alt, isa = p.isa, altFor = l => (l.ref === 'FL' && !isNaN(isa)) ? isa : qnh;
+  const r = rad(isNaN(p.trk) ? 0 : p.trk), sp = isNaN(p.trk) ? 0 : (p.speed || 0);
+  const la2 = p.lat + sp * Math.cos(r) * 30 / 110540, lo2 = p.lon + sp * Math.sin(r) * 30 / (111320 * Math.cos(rad(p.lat)));
+  if (VA.boxDist(a, p.lat, p.lon) > Math.max(VA.WARN_H, sp * 30) + 300) return 0;
+  const lowM = (a.low.ref === 'GND' || a.low.ref === 'AGL') ? 0 : a.low.ref === 'UNL' ? 1e9 : a.low.m;
+  const highM = (a.high.ref === 'AGL' || a.high.ref === 'UNL') ? 1e9 : a.high.ref === 'GND' ? 0 : a.high.m;
+  const below = lowM - altFor(a.low), above = altFor(a.high) - highM;
+  const vIn = below <= 0 && above <= 0, vDist = vIn ? 0 : Math.max(below, above);
+  const hIn = VA.contains(a, p.lat, p.lon), hDist = hIn ? 0 : VA.distanceToEdge(a, p.lat, p.lon);
+  const ahead = !hIn && VA.contains(a, la2, lo2);
+  if (hIn && vIn) return 2;
+  if ((hIn && vDist < VA.WARN_V) || (vIn && (hDist < VA.WARN_H || ahead)) || (hDist < VA.WARN_H && vDist < VA.WARN_V)) return 1;
+  return 0;
 };
-VA.shown = a => !VA.S || !VA.S.kindsOff.includes(a.kind);
+VA.LIGHT_RED = '255,138,128'; VA.LIGHT_YELLOW = '255,241,118';
 
 // ---------------- Einstellungen (Zahnrad oben rechts) ----------------
 // schema: {k, type:'range', min, max, step, def, fmt} | {k, type:'steps', values, def, fmt} | {k, type:'check', label, def} | {type:'kinds'}
 // Reihenfolge: Standard < URL-Parameter (gleicher Name) < im Menü gespeichert (localStorage)
 VA.Sver = 0;
 VA.setup = function (page, title, schema) {
-  const S = { kindsOff: VA.KINDS.filter(k => !k[2]).map(k => k[0]) };
+  const S = { kindsOff: VA.KINDS.filter(k => !k[3]).map(k => k[0]) };
   for (const it of schema) if (it.k) {
     S[it.k] = it.def;
     if (VA.q.has(it.k)) { const v = VA.q.get(it.k); S[it.k] = it.type === 'check' ? v !== '0' : (isNaN(parseFloat(v)) ? it.def : parseFloat(v)); }
   }
-  const key = 'va-' + page;
+  const key = 'va2-' + page;
   try { Object.assign(S, JSON.parse(localStorage.getItem(key) || '{}')); } catch (e) {}
   VA.S = S;
   const save = () => { try { localStorage.setItem(key, JSON.stringify(S)); } catch (e) {} VA.Sver++; };
@@ -257,18 +372,18 @@ VA.setup = function (page, title, schema) {
   const css = document.createElement('style');
   css.textContent = `#va-gear{position:fixed;top:4px;right:4px;width:44px;height:44px;border-radius:22px;border:0;padding:0;z-index:20;
 background:rgba(255,255,255,.8);color:#333;font-size:28px;line-height:44px;box-shadow:0 1px 4px rgba(0,0,0,.45);cursor:pointer}
-#va-panel{position:fixed;inset:0;z-index:30;display:none;overflow-y:auto;background:#1e1e1e;color:#eee;box-sizing:border-box;
+#va-panel{position:fixed;inset:0;z-index:30;display:none;overflow-y:auto;background:#15171C;color:#ECEFF4;box-sizing:border-box;
 padding:10px 16px 60px;font:16px Roboto,Arial,sans-serif;-webkit-overflow-scrolling:touch}
 #va-panel .hd{display:flex;justify-content:space-between;align-items:center;font-size:20px;margin-bottom:6px}
-#va-panel .rw{margin:12px 0}#va-panel .rw div{margin-bottom:2px}
-#va-panel input[type=range]{width:100%;height:30px;accent-color:#4caf50}
+#va-panel .rw{margin:12px 0}#va-panel .rw div{margin-bottom:2px;font-size:14px}
+#va-panel input[type=range]{width:100%;height:30px;accent-color:#4FC3F7}
 #va-panel label.ck{display:flex;align-items:center;gap:12px;padding:9px 0}
-#va-panel input[type=checkbox]{width:22px;height:22px;accent-color:#4caf50;flex:none}
-#va-panel .kh{padding:11px 0;border-top:1px solid #444;border-bottom:1px solid #444;margin:10px 0;cursor:pointer}
+#va-panel input[type=checkbox]{width:22px;height:22px;accent-color:#4FC3F7;flex:none}
+#va-panel .kh{padding:11px 0;font-size:15px;cursor:pointer}
 #va-panel .kg{grid-template-columns:1fr 1fr;column-gap:10px}
-#va-panel button{background:#2e7d32;color:#fff;border:0;border-radius:6px;padding:10px 18px;font-size:16px}
-#va-panel button.sec{background:#444}#va-panel .ft{display:flex;justify-content:space-between;margin-top:18px}
-#va-panel .nt{color:#aaa;font-size:13px;margin-top:14px}`;
+#va-panel button{background:transparent;color:#4FC3F7;border:1px solid #485063;border-radius:6px;padding:10px 18px;font-size:16px}
+#va-panel .ft{display:flex;justify-content:space-between;margin-top:18px}
+#va-panel .nt{color:#8790A3;font-size:13px;margin-top:14px}`;
   document.head.appendChild(css);
   const gear = document.createElement('button'); gear.id = 'va-gear'; gear.textContent = '\u2699'; gear.title = 'Einstellungen';
   const pn = document.createElement('div'); pn.id = 'va-panel';
@@ -310,7 +425,7 @@ padding:10px 16px 60px;font:16px Roboto,Arial,sans-serif;-webkit-overflow-scroll
         pn.append(kh, kg);
       }
     }
-    const ft = el('div', 'ft'), rs = el('button', 'sec', 'Standardwerte');
+    const ft = el('div', 'ft'), rs = el('button', '', 'Standardwerte');
     rs.onclick = () => { try { localStorage.removeItem(key); } catch (e) {} location.reload(); };
     const ok2 = el('button', '', 'Fertig'); ok2.onclick = close; ft.append(rs, ok2); pn.append(ft);
     pn.append(el('div', 'nt', 'Die Einstellungen werden in diesem Browser gespeichert.'));
@@ -318,7 +433,3 @@ padding:10px 16px 60px;font:16px Roboto,Arial,sans-serif;-webkit-overflow-scroll
   gear.onclick = () => { build(); pn.style.display = 'block'; pn.scrollTop = 0; };
   return S;
 };
-
-// ---------------- Hilfen ----------------
-VA.fmtKm = m => m < 999.5 ? Math.round(m) + ' m' : (m / 1000).toFixed(m < 9950 ? 1 : 0) + ' km';
-VA.dirTxt = p => `${p.hsrc} · ${Math.round(p.hdg) % 360}°`;

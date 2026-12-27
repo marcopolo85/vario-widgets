@@ -4,23 +4,19 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lufträume 3D</title>
 <style>
-html,body{margin:0;height:100%;background:#cfe3f3;overflow:hidden;font-family:Roboto,Arial,sans-serif}
+html,body{margin:0;height:100%;background:#25262a;overflow:hidden;font-family:Roboto,'Noto Sans',Arial,sans-serif}
 #v,#o{position:fixed;inset:0;width:100vw;height:100vh;display:block}
 #o{pointer-events:none}
-#st{position:fixed;top:6px;right:56px;font-size:12px;color:#c62828}
+#st{position:fixed;top:6px;right:56px;font-size:12px;color:#ff8a80}
 </style>
 </head><body>
-<canvas id="v"></canvas><canvas id="o"></canvas><div id="st">lädt …</div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/lines/LineSegmentsGeometry.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/lines/LineMaterial.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/lines/LineSegments2.js"></script>
+<canvas id="v"></canvas><canvas id="o"></canvas><div id="st"></div>
 <script src="common.js"></script>
 <script>
 {
-// Lufträume 3D voraus. Einstellungen über das Zahnrad (gleich wie in der App); URL-Parameter mit gleichem Namen setzen die Startwerte.
-const st = document.getElementById('st');
-if (!window.THREE) { st.textContent = 'three.js nicht geladen (Internet?)'; throw new Error('no three'); }
+// Genaue Nachbildung von Airspace3DGL (App, Darstellung nach der AR-Luftraum-App): dunkles Gelände wie eine Panoramazeichnung,
+// weisse Berglinien aus den Distanzsprüngen, Seen und Flüsse, Lufträume als durchscheinende Wände mit Deckel,
+// Kanten farbig mit dunklem Rand, verdeckte Kanten nur angedeutet. Gleiche Shader (WebGL2 = OpenGL ES 3).
 const ALT_MAX = 6000;
 const S = VA.setup('3d', 'Lufträume 3D', [
   { k: 'dt', type: 'range', min: 5, max: 100, step: 5, def: 40, fmt: v => `Sichtweite Berge ${v} km` },
@@ -34,178 +30,555 @@ const S = VA.setup('3d', 'Lufträume 3D', [
   { k: 't', type: 'check', label: 'Gelände anzeigen', def: true },
   { k: 'o', type: 'check', label: 'Berge verdecken Lufträume', def: true },
   { k: 'a', type: 'check', label: 'Lufträume sichtbar', def: true },
-  { k: 'l', type: 'check', label: 'Luftraumbeschriftungen', def: true },
-  { k: 'cmp', type: 'check', label: 'Blickrichtung = Kompass (sonst Flugrichtung)', def: true },
+  { k: 'l', type: 'check', label: 'Luftraumbeschriftungen', def: false },
+  { k: 'cmp', type: 'check', label: 'Flugrichtung = Blickrichtung (Kompass)', def: true },
 ]);
-const SKY = 0xcfe3f3, KY = 110540;
-const thick = !!(THREE.LineSegments2 && THREE.LineMaterial && THREE.LineSegmentsGeometry);
-
+const st = document.getElementById('st');
 const cv = document.getElementById('v'), ov = document.getElementById('o'), og = ov.getContext('2d');
-const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true });
-renderer.setClearColor(SKY);
-const scene = new THREE.Scene();
-scene.add(new THREE.AmbientLight(0xffffff, 0.35));
-const sun = new THREE.DirectionalLight(0xffffff, 0.95); sun.position.set(-0.8, 0.6, 0.3); scene.add(sun);
-const cam = new THREE.PerspectiveCamera(50, 1, 20, 400000);
-cam.rotation.order = 'YXZ';
+const gl = cv.getContext('webgl2', { antialias: false, alpha: false, depth: true, stencil: false, preserveDrawingBuffer: false });
+if (!gl) { st.textContent = 'WebGL2 nicht verfügbar'; throw new Error('no webgl2'); }
 
-let lat0 = NaN, lon0 = NaN, kx = 1, world = null, builtAt = 0, builtTer = -1, builtAsp = -1, builtS = -1;
-const lineMats = [];
-const X = lon => (lon - lon0) * kx, Zc = lat => -(lat - lat0) * KY;
+const AZ = 720, NR = 240, R0 = 30, KY = 110540, CURV = 0.87 / 12742000;
+const SKY = [0.145, 0.148, 0.155], WATER = 0x2F6C96, FONT = "px Roboto,'Noto Sans',Arial,sans-serif";
+const kxOf = lat => 111320 * Math.cos(lat * Math.PI / 180);
 
-function terrainMesh() {
-  const RT = S.dt * 1000;
-  const N = 140, geo = new THREE.BufferGeometry(), pos = new Float32Array((N + 1) * (N + 1) * 3), col = new Float32Array(pos.length);
-  const hs = new Float32Array((N + 1) * (N + 1)); let known = 0, sum = 0;
-  VA.missing = 0;
-  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
-    const x = -RT + 2 * RT * i / N, z = -RT + 2 * RT * j / N;
-    const h = VA.elev(lat0 - z / KY, lon0 + x / kx);
-    hs[j * (N + 1) + i] = h; if (!isNaN(h)) { known++; sum += h; }
+// ---------------- Shader (aus Airspace3DGL.kt) ----------------
+const TER_V = `#version 300 es
+  uniform mat4 m; in vec3 p; in vec3 n; out highp vec3 wp; out highp vec3 nrm;
+  void main() { gl_Position = m * vec4(p, 1.0); wp = p; nrm = n; }`;
+const TER_F = `#version 300 es
+  precision highp float; uniform vec3 eye; uniform float scale; uniform float range; uniform vec3 sky;
+  in highp vec3 wp; in highp vec3 nrm; out vec4 color;
+  void main() {
+    vec3 n = normalize(nrm); vec2 d = wp.xy - eye.xy; float r = length(d); vec2 f = d / max(r, 1.0);
+    float bend = (length(dFdx(n)) + length(dFdy(n))) * scale;
+    float line = pow(clamp(bend * 1.5, 0.0, 1.0), 0.8);
+    float side = dot(n.xy, vec2(f.y, -f.x)); float steep = smoothstep(0.15, 0.85, length(n.xy));
+    float s = line * 0.34 * smoothstep(60.0, 500.0, r) + steep * 0.035 + side * 0.05;
+    vec3 c = vec3(0.205, 0.206, 0.210) + s;
+    c = mix(c, sky, 0.55 * smoothstep(range * 0.55, range, r));
+    color = vec4(c, 1.0); }`;
+const DIST_F = `#version 300 es
+  precision highp float; uniform vec3 eye; in highp vec3 wp; in highp vec3 nrm; out vec4 color;
+  void main() { float v = clamp(log(max(length(wp.xy - eye.xy), 20.0) / 20.0) / 10.0, 0.0, 0.95) * 255.0;
+    color = vec4(floor(v) / 255.0, fract(v), 0.0, 1.0); }`;
+const QUAD_V = `#version 300 es
+  in vec2 p; out vec2 uv; void main() { gl_Position = vec4(p, 0.0, 1.0); uv = p * 0.5 + 0.5; }`;
+const EDGE_F = `#version 300 es
+  precision highp float; uniform highp sampler2D dist; uniform vec2 px; uniform float size; uniform vec4 color; in vec2 uv; out vec4 o;
+  float at(vec2 q) { vec2 c = texture(dist, uv + q * px).rg; return (c.r * 255.0 + c.g) / 25.5; }
+  float edge(float c, float s) {
+    float x = at(vec2(-s, 0.0)) + at(vec2(s, 0.0)) - 2.0 * c; float y = at(vec2(0.0, -s)) + at(vec2(0.0, s)) - 2.0 * c;
+    float j = max(x, y); return max(smoothstep(0.05, 0.22, j), 0.55 * smoothstep(0.008, 0.10, j)); }
+  void main() { float c = at(vec2(0.0)); float r = 20.0 * exp(c); float a = 0.0;
+    if (c < 9.6) a = 0.5 * edge(c, size) + 0.5 * edge(c, size * 1.6);
+    float fade = smoothstep(150.0, 450.0, r);
+    o = vec4(color.rgb, a * color.a * fade); }`;
+const FACE_V = `#version 300 es
+  uniform mat4 m; uniform vec3 eye; in vec4 p; out highp vec2 d; out float a;
+  void main() { gl_Position = m * vec4(p.xyz, 1.0); d = p.xy - eye.xy; a = p.w; }`;
+const FACE_F = `#version 300 es
+  precision highp float; uniform vec4 color; uniform float range; in highp vec2 d; in float a; out vec4 o;
+  void main() { float r = length(d); if (r > range) discard;
+    o = vec4(color.rgb, color.a * a * (1.0 - smoothstep(range * 0.85, range, r))); }`;
+const LINE_V = `#version 300 es
+  uniform mat4 m; uniform vec3 eye; uniform vec2 vp; uniform float width;
+  in vec3 p; in vec3 q; in float side; out highp vec2 d; out float s; out float hw;
+  void main() {
+    vec4 a = m * vec4(p, 1.0); vec4 b = m * vec4(q, 1.0); float n = 30.0; vec3 w = p;
+    if (a.w < n && b.w > n) { float t = (n - a.w) / (b.w - a.w); a = mix(a, b, t); w = mix(p, q, t); }
+    else if (b.w < n && a.w > n) { b = mix(b, a, (n - b.w) / (a.w - b.w)); }
+    vec2 dir = (b.xy / b.w - a.xy / a.w) * vp; float l = length(dir);
+    dir = l > 0.0001 ? dir / l : vec2(1.0, 0.0);
+    hw = width * 0.5 + 1.0;
+    vec2 o = vec2(-dir.y, dir.x) * sign(side) * hw - dir * min(width * 0.4, 1.5);
+    a.xy += o * 2.0 / vp * a.w;
+    gl_Position = a; d = w.xy - eye.xy; s = (abs(side) > 1.5 ? -sign(side) : side) * hw; }`;
+const LINE_F = `#version 300 es
+  precision highp float; uniform vec4 color; uniform float range; in highp vec2 d; in float s; in float hw; out vec4 o;
+  void main() { float r = length(d); if (r > range) discard;
+    float al = color.a * clamp(hw - abs(s), 0.0, 1.0) * (1.0 - smoothstep(range * 0.93, range, r));
+    o = vec4(color.rgb, al); }`;
+
+function program(v, f) {
+  const sh = (t, s) => { const i = gl.createShader(t); gl.shaderSource(i, s); gl.compileShader(i);
+    if (!gl.getShaderParameter(i, gl.COMPILE_STATUS)) { console.error(gl.getShaderInfoLog(i)); st.textContent = 'Shader-Fehler'; } return i; };
+  const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, v)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, f)); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error(gl.getProgramInfoLog(p));
+  p.u = {}; return p;
+}
+const pTer = program(TER_V, TER_F), pDist = program(TER_V, DIST_F), pEdge = program(QUAD_V, EDGE_F), pFace = program(FACE_V, FACE_F), pLine = program(LINE_V, LINE_F);
+const loc = (p, n) => (n in p.u) ? p.u[n] : (p.u[n] = gl.getUniformLocation(p, n));
+let enabled = [];
+function attrs(p, list) {               // list: [name, size, stride, offset]
+  for (const l of enabled) gl.disableVertexAttribArray(l); enabled = [];
+  for (const [n, size, stride, off] of list) { const l = gl.getAttribLocation(p, n); if (l < 0) continue;
+    gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off); enabled.push(l); }
+}
+const buf = () => gl.createBuffer();
+const vTer = buf(), iTer = buf(), vFace = buf(), vLine = buf(), iLine = buf(), vLake = buf(), vWater = buf(), vQuad = buf();
+gl.bindBuffer(gl.ARRAY_BUFFER, vQuad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+{ const ix = new Uint32Array(AZ * (NR - 1) * 6); let k = 0;
+  for (let j = 0; j < AZ; j++) for (let i = 0; i < NR - 1; i++) { const a = j * NR + i, b = (j + 1) * NR + i;
+    ix[k++] = a; ix[k++] = a + 1; ix[k++] = b; ix[k++] = b; ix[k++] = a + 1; ix[k++] = b + 1; }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, iTer); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, ix, gl.STATIC_DRAW); }
+const terIdx = AZ * (NR - 1) * 6;
+let lineIdxSegs = 0;
+function lineIndex(segs) {
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, iLine);
+  if (segs <= lineIdxSegs) return;
+  const n = segs + (segs >> 2) + 64, ix = new Uint32Array(n * 6);
+  for (let i = 0; i < n; i++) { const v = i * 4, o = i * 6; ix[o] = v; ix[o + 1] = v + 1; ix[o + 2] = v + 2; ix[o + 3] = v + 1; ix[o + 4] = v + 3; ix[o + 5] = v + 2; }
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, ix, gl.STATIC_DRAW); lineIdxSegs = n;
+}
+// Distanzpuffer fuer die Berglinien
+const fbo = gl.createFramebuffer(), distTex = gl.createTexture(), depthBuf = gl.createRenderbuffer();
+let w = 1, h = 1;
+function distanceBuffer() {
+  gl.bindTexture(gl.TEXTURE_2D, distTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, depthBuf); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, distTex, 0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthBuf);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+
+// ---------------- Kamera (wie in der App) ----------------
+function look(az, pitch) {
+  const a = az * Math.PI / 180, p = pitch * Math.PI / 180;
+  return [Math.cos(a), -Math.sin(a), 0, -Math.sin(p) * Math.sin(a), -Math.sin(p) * Math.cos(a), Math.cos(p), -Math.cos(p) * Math.sin(a), -Math.cos(p) * Math.cos(a), -Math.sin(p)];
+}
+function matrix(r, tanX, tanY, ex, ey, ez, near, far) {
+  const m = new Float32Array(16), t = [0, 1, 2].map(i => -(r[i * 3] * ex + r[i * 3 + 1] * ey + r[i * 3 + 2] * ez));
+  for (let c = 0; c < 3; c++) {
+    m[c * 4] = r[c] / tanX; m[c * 4 + 1] = r[3 + c] / tanY;
+    m[c * 4 + 2] = -(far + near) / (far - near) * r[6 + c]; m[c * 4 + 3] = -r[6 + c];
   }
-  const avg = known ? sum / known : 500;
-  for (let k = 0; k < hs.length; k++) {
-    const i = k % (N + 1), j = Math.floor(k / (N + 1)), h = isNaN(hs[k]) ? avg : hs[k];
-    pos[k * 3] = -RT + 2 * RT * i / N; pos[k * 3 + 1] = h; pos[k * 3 + 2] = -RT + 2 * RT * j / N;
-    const t = Math.min(1, Math.max(0, (h - 400) / 2600));                 // tief grün, mittel braun-grau, hoch hellgrau
-    col[k * 3] = 0.36 + 0.30 * t; col[k * 3 + 1] = 0.42 + 0.22 * t; col[k * 3 + 2] = 0.30 + 0.36 * t;
-  }
-  const idx = [];
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const a = j * (N + 1) + i, b = a + 1, c = a + N + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  geo.setIndex(idx); geo.computeVertexNormals();
-  const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
-  m.userData.missing = VA.missing;
+  m[12] = t[0] / tanX; m[13] = t[1] / tanY; m[14] = -(far + near) / (far - near) * t[2] - 2 * far * near / (far - near); m[15] = -t[2];
   return m;
 }
+function project(r, tanX, tanY, ex, ey, ez, x, y, z) {
+  const dx = x - ex, dy = y - ey, dz = z - ez, ww = -(r[6] * dx + r[7] * dy + r[8] * dz);
+  if (ww < 1) return null;
+  return [(r[0] * dx + r[1] * dy + r[2] * dz) / (ww * tanX), (r[3] * dx + r[4] * dy + r[5] * dz) / (ww * tanY)];
+}
 
-function airspaceGroup(p) {
-  const RA = S.da * 1000, OP = S.op / 100, occl = S.o;
-  const grp = new THREE.Group(), labels = [];
-  lineMats.length = 0;
-  let list = VA.airspaces.filter(a => VA.shown(a) && VA.inBox(a, lat0, lon0, RA));
-  if (S.mh < ALT_MAX) list = list.filter(a => {                       // Untergrenze über „Lufträume bis“: weglassen
-    let g = a.low.ref === 'AMSL' || a.low.ref === 'FL' ? 0 : VA.elev((a.box[0] + a.box[1]) / 2, (a.box[2] + a.box[3]) / 2);
-    return VA.limM(a.low, isNaN(g) ? 0 : g) <= S.mh;
-  });
-  if (S.nn > 0) list = list.map(a => ({ a, d: VA.dist(a, p.lat, p.lon) })).sort((x, y) => x.d - y.d).slice(0, S.nn).map(x => x.a);
-  for (const a of list) {
-    const step = Math.max(1, Math.floor(a.pts.length / 240)), pts = a.pts.filter((_, i) => i % step === 0);
-    const n = pts.length; if (n < 3) continue;
-    const usesG = a.low.ref !== 'AMSL' || a.high.ref === 'AGL';
-    const xs = [], zs = [], lo = [], hi = [];
-    for (const [la, ln] of pts) {
-      let g = usesG ? VA.elev(la, ln) : 0; if (isNaN(g)) g = 600;
-      const h = Math.min(VA.limM(a.high, g), 20000);
-      xs.push(X(ln)); zs.push(Zc(la)); hi.push(h); lo.push(Math.min(VA.limM(a.low, g), h));   // Gelände über der Obergrenze: Wand null
+// ---------------- Gewässer: swisstopo-Vektorkacheln wie Water3D.kt ----------------
+const wTiles = new Map(), wPending = new Set(), wFailed = new Map();
+function tileX(z, lo) { return Math.floor((lo + 180) / 360 * (1 << z)); }
+function tileY(z, la) { const s = Math.sin(la * Math.PI / 180); return Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * (1 << z)); }
+function waterNeeded(lat, lon) {
+  const out = [];
+  for (const [z, r] of [[8, 80000], [10, 20000]]) {
+    const dla = r / 110540, dlo = r / kxOf(lat);
+    for (let x = tileX(z, lon - dlo); x <= tileX(z, lon + dlo); x++) for (let y = tileY(z, lat + dla); y <= tileY(z, lat - dla); y++) out.push([z, x, y]);
+  }
+  return out;
+}
+function waterLoad(lat, lon) {
+  let ok = true; const out = [];
+  for (const [z, x, y] of waterNeeded(lat, lon)) {
+    const k = z + '-' + x + '-' + y, t = wTiles.get(k);
+    if (t) { out.push(t); continue; }
+    ok = false;
+    if (wPending.has(k) || Date.now() - (wFailed.get(k) || 0) < 60000) continue;
+    wPending.add(k);
+    fetch(`https://vectortiles.geo.admin.ch/tiles/ch.swisstopo.base.vt/v1.0.0/${z}/${x}/${y}.pbf`)
+      .then(async r => {
+        if (r.status === 204 || r.status === 404) return new Uint8Array(0);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        let b = new Uint8Array(await r.arrayBuffer());
+        if (b.length > 2 && b[0] === 0x1f && b[1] === 0x8b)
+          b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+        return b;
+      })
+      .then(b => { wTiles.set(k, parseTile(z, x, y, b)); wPending.delete(k); })
+      .catch(() => { wPending.delete(k); wFailed.set(k, Date.now()); });
+  }
+  return [out, ok];
+}
+const dec = new TextDecoder();
+class Pbf {
+  constructor(b, pos, end) { this.b = b; this.pos = pos; this.end = end; this.field = 0; this.wire = 0; }
+  next() { if (this.pos >= this.end) return false; const t = this.varint(); this.field = Math.floor(t / 8); this.wire = t % 8; return true; }
+  varint() { let r = 0, m = 1, c; do { c = this.b[this.pos++]; r += (c & 127) * m; m *= 128; } while (c >= 128); return r; }
+  sub() { const n = this.varint(), s = new Pbf(this.b, this.pos, this.pos + n); this.pos += n; return s; }
+  string() { const n = this.varint(), s = dec.decode(this.b.subarray(this.pos, this.pos + n)); this.pos += n; return s; }
+  skip() { if (this.wire === 0) this.varint(); else if (this.wire === 1) this.pos += 8; else if (this.wire === 2) this.pos += this.varint(); else if (this.wire === 5) this.pos += 4; }
+}
+function parseTile(z, x, y, b) {
+  const t = { z, x, y, lines: [], areas: [] };
+  if (!b.length) return t;
+  const r = new Pbf(b, 0, b.length);
+  while (r.next()) if (r.field === 3 && r.wire === 2) layer(r.sub(), t); else r.skip();
+  return t;
+}
+function layer(l, t) {
+  let name = '', extent = 4096; const feats = [], keys = [], vals = [];
+  while (l.next()) {
+    if (l.field === 1) { name = l.string(); if (name !== 'water' && name !== 'waterway') return; }
+    else if (l.field === 2) feats.push(l.sub());
+    else if (l.field === 3) keys.push(l.string());
+    else if (l.field === 4) { const v = l.sub(); let s = null; while (v.next()) if (v.field === 1) s = v.string(); else v.skip(); vals.push(s); }
+    else if (l.field === 5) extent = l.varint();
+    else l.skip();
+  }
+  const kClass = keys.indexOf('class'), n = 1 << t.z;
+  const degOf = (px, py) => [(t.x + px / extent) / n * 360 - 180, Math.atan(Math.sinh(Math.PI * (1 - 2 * (t.y + py / extent) / n))) * 180 / Math.PI];
+  for (const f of feats) {
+    let cls = null, geo = null;
+    while (f.next()) {
+      if (f.field === 2) { const tg = f.sub(); while (tg.pos < tg.end) { const k = tg.varint(), v = tg.varint(); if (k === kClass) cls = vals[v]; } }
+      else if (f.field === 4) geo = f.sub(); else f.skip();
     }
-    const inside = VA.contains(a, p.lat, p.lon) && !isNaN(p.alt) && p.alt >= Math.min(...lo) && p.alt <= Math.max(...hi);
-    const f = [], l = [];
-    for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
-      f.push(xs[i], lo[i], zs[i], xs[j], lo[j], zs[j], xs[j], hi[j], zs[j], xs[i], lo[i], zs[i], xs[j], hi[j], zs[j], xs[i], hi[i], zs[i]);
-      l.push(xs[i], hi[i], zs[i], xs[j], hi[j], zs[j]);
-      if (a.low.ref !== 'GND') l.push(xs[i], lo[i], zs[i], xs[j], lo[j], zs[j]);
-      const pi = (i + n - 1) % n;
-      const a1 = Math.atan2(zs[i] - zs[pi], xs[i] - xs[pi]), a2 = Math.atan2(zs[j] - zs[i], xs[j] - xs[i]);
-      const turn = Math.abs(((a2 - a1 + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
-      if (n <= 12 || turn > 25 * Math.PI / 180) l.push(xs[i], lo[i], zs[i], xs[i], hi[i], zs[i]);
-    }
-    // Deckel oben (und unten, wenn nicht am Boden)
-    const contour = xs.map((x, i) => new THREE.Vector2(x, zs[i]));
-    let tri = []; try { tri = THREE.ShapeUtils.triangulateShape(contour, []); } catch (e) {}
-    for (const t of tri) for (const k of t) f.push(xs[k], hi[k], zs[k]);
-    if (a.low.ref !== 'GND') for (const t of tri) for (const k of t) f.push(xs[k], lo[k], zs[k]);
-    const fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.Float32BufferAttribute(f, 3));
-    const col = inside ? 0xff8a80 : new THREE.Color(a.color);
-    const fm = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: inside ? Math.min(OP, 0.14) : OP,
-      side: THREE.DoubleSide, depthWrite: false, depthTest: occl }));
-    fm.renderOrder = 2; grp.add(fm);
-    let ln;
-    if (thick) {
-      const lg = new THREE.LineSegmentsGeometry(); lg.setPositions(l);
-      const lm = new THREE.LineMaterial({ color: new THREE.Color(a.color).getHex(), linewidth: S.lw, depthTest: occl });
-      lm.resolution.set(innerWidth, innerHeight); lineMats.push(lm);
-      ln = new THREE.LineSegments2(lg, lm);
+    if (!geo) continue;
+    const parts = geometry(geo);
+    if (name === 'water') {
+      t.areas.push({ lake: cls !== 'river', rings: parts.filter(p => p.length >= 6).map(p => { const o = []; for (let i = 0; i < p.length; i += 2) o.push(...degOf(p[i], p[i + 1])); return o; }) });
     } else {
-      const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(l, 3));
-      ln = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: a.color, depthTest: occl }));
+      const kind = (cls === 'shoreline' || cls === 'shoreline_changing_level') ? 'SHORE' : (cls === 'river' || cls === 'canal') ? 'RIVER' : cls === 'stream' ? 'STREAM' : null;
+      if (!kind) continue;
+      for (const p of parts) {
+        let cur = [];
+        const flush = () => { if (cur.length >= 4) t.lines.push({ kind, p: cur }); cur = []; };
+        for (let i = 0; i < p.length - 2; i += 2) {
+          const mx = (p[i] + p[i + 2]) / 2, my = (p[i + 1] + p[i + 3]) / 2;
+          if (mx < 0 || my < 0 || mx > extent || my > extent) { flush(); continue; }
+          if (!cur.length) cur.push(...degOf(p[i], p[i + 1]));
+          cur.push(...degOf(p[i + 2], p[i + 3]));
+        }
+        flush();
+      }
     }
-    ln.renderOrder = 3; grp.add(ln);
-    let cx = 0, cz = 0; for (let i = 0; i < n; i++) { cx += xs[i]; cz += zs[i]; }
-    labels.push({ text: a.label, color: a.color, x: cx / n, z: cz / n, y: Math.min(Math.max(...hi), (isNaN(p.alt) ? 2000 : p.alt) + 1500) });
   }
-  return { grp, labels };
+}
+function geometry(g) {
+  const out = []; let cur = [], px = 0, py = 0;
+  const zig = v => (v % 2 === 1) ? -(v + 1) / 2 : v / 2;
+  while (g.pos < g.end) {
+    const c = g.varint(), id = c & 7;
+    if (id === 7) continue;
+    if (id === 1 && cur.length) { out.push(cur); cur = []; }
+    for (let k = 0; k < (c >> 3); k++) { px += zig(g.varint()); py += zig(g.varint()); cur.push(px, py); }
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+function coveredFine(fine, lon, lat) { return fine.has(tileX(10, lon) + ',' + tileY(10, lat)); }
+
+// ---------------- Szene rechnen ----------------
+function triangulate(x, y) {                // Ohrenschneiden wie in der App
+  const n = x.length; let area = 0;
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n; area += x[i] * y[j] - x[j] * y[i]; }
+  const v = []; for (let i = 0; i < n; i++) v.push(area > 0 ? i : n - 1 - i);
+  const out = []; let guard = 0;
+  const inTri = (px, py, ax, ay, bx, by, cx, cy) => {
+    const d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by), d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy), d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+    return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+  };
+  while (v.length > 3 && guard < n * n) {
+    guard++; let cut = false;
+    for (let k = 0; k < v.length; k++) {
+      const a = v[(k + v.length - 1) % v.length], b = v[k], c = v[(k + 1) % v.length];
+      const cr = (x[b] - x[a]) * (y[c] - y[a]) - (y[b] - y[a]) * (x[c] - x[a]);
+      if (cr <= 0) continue;
+      let inside = false;
+      for (const p of v) { if (p === a || p === b || p === c) continue; if (inTri(x[p], y[p], x[a], y[a], x[b], y[b], x[c], y[c])) { inside = true; break; } }
+      if (inside) continue;
+      out.push(a, b, c); v.splice(k, 1); cut = true; break;
+    }
+    if (!cut) break;
+  }
+  if (v.length >= 3) for (let k = 1; k < v.length - 1; k++) out.push(v[0], v[k], v[k + 1]);
+  return out;
+}
+function seg(f, ax, ay, az, bx, by, bz) { f.push(ax, ay, az, bx, by, bz, 1, ax, ay, az, bx, by, bz, -1, bx, by, bz, ax, ay, az, -2, bx, by, bz, ax, ay, az, 2); }
+const limit = (l, g, qnh, isa) => VA.limitMsl(l, g, qnh, isa);
+
+function build(key, lat0, lon0, eyeAlt, isa, terrain, asp, farT, farA, maxH, nearN) {
+  const kx = kxOf(lat0); let missing = false, ter = null;
+  if (terrain) {
+    const lg = Math.log(farT / R0) / (NR - 1), pos = new Float32Array((AZ + 1) * NR * 3);
+    let start = VA.elev(lat0, lon0); if (isNaN(start)) { missing = true; start = eyeAlt - 300; }
+    for (let j = 0; j < AZ; j++) {
+      const az = 2 * Math.PI * j / AZ, sa = Math.sin(az), ca = Math.cos(az); let last = start;
+      for (let i = 0; i < NR; i++) {
+        const r = R0 * Math.exp(lg * i), x = sa * r, y = ca * r, e = VA.elev(lat0 + y / KY, lon0 + x / kx);
+        if (isNaN(e)) missing = true; else last = e;
+        const k = (j * NR + i) * 3; pos[k] = x; pos[k + 1] = y; pos[k + 2] = last - r * r * CURV;
+      }
+    }
+    pos.copyWithin(AZ * NR * 3, 0, NR * 3);
+    ter = new Float32Array((AZ + 1) * NR * 6);
+    const P = (jj, ii, c) => pos[(jj * NR + ii) * 3 + c];
+    for (let j = 0; j <= AZ; j++) for (let i = 0; i < NR; i++) {
+      const jl = j === 0 ? AZ - 1 : j - 1, jr = j >= AZ ? 1 : j + 1, il = Math.max(0, i - 1), ir = Math.min(NR - 1, i + 1);
+      const ax = P(j, ir, 0) - P(j, il, 0), ay = P(j, ir, 1) - P(j, il, 1), az = P(j, ir, 2) - P(j, il, 2);
+      const bx = P(jr, i, 0) - P(jl, i, 0), by = P(jr, i, 1) - P(jl, i, 1), bz = P(jr, i, 2) - P(jl, i, 2);
+      let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      const l = Math.max(1e-9, Math.hypot(nx, ny, nz)), k = (j * NR + i) * 6, q = (j * NR + i) * 3;
+      ter[k] = pos[q]; ter[k + 1] = pos[q + 1]; ter[k + 2] = pos[q + 2]; ter[k + 3] = nx / l; ter[k + 4] = ny / l; ter[k + 5] = nz / l;
+    }
+  }
+  const faces = [], lines = [], items = [];
+  if (asp) {
+    const qnh = eyeAlt;
+    let cand = VA.airspaces.filter(a => a.pts.length >= 2 && VA.boxDist(a, lat0, lon0) <= farA && VA.shown(a));
+    if (nearN > 0) cand = cand.map(a => [a, VA.dist(a, lat0, lon0)]).sort((p, q) => p[1] - q[1]).map(p => p[0]);
+    for (const a of cand) {
+      if (nearN > 0 && items.length >= nearN) break;
+      if (a.pts.length < 3) continue;
+      const step = Math.max(1, Math.floor(a.pts.length / 240)), idx = [];
+      for (let s = 0; s < a.pts.length; s += step) idx.push(s);
+      const n = idx.length; if (n < 3) continue;
+      const x = new Float32Array(n), y = new Float32Array(n), zl = new Float32Array(n), zh = new Float32Array(n);
+      const usesGround = a.low.ref === 'GND' || a.low.ref === 'AGL' || a.high.ref === 'AGL';
+      let top = -1e9;
+      idx.forEach((s, k) => {
+        const [la, lo] = a.pts[s], xx = (lo - lon0) * kx, yy = (la - lat0) * KY;
+        let g = usesGround ? VA.elev(la, lo) : 0; if (isNaN(g)) g = 600;
+        const hi = Math.min(limit(a.high, g, qnh, isa), 20000), lw = Math.min(limit(a.low, g, qnh, isa), hi), c = (xx * xx + yy * yy) * CURV;
+        x[k] = xx; y[k] = yy; zl[k] = lw - c; zh[k] = hi - c; top = Math.max(top, zh[k]);
+      });
+      let bLo = Infinity;
+      for (let k = 0; k < n; k++) bLo = Math.min(bLo, zl[k] + (x[k] * x[k] + y[k] * y[k]) * CURV);
+      if (maxH < ALT_MAX && bLo > maxH) continue;
+      const f0 = faces.length / 4, l0 = lines.length / 28;
+      const v = (px, py, pz, al) => faces.push(px, py, pz, al);
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        v(x[i], y[i], zl[i], 1); v(x[j], y[j], zl[j], 1); v(x[j], y[j], zh[j], 1);
+        v(x[i], y[i], zl[i], 1); v(x[j], y[j], zh[j], 1); v(x[i], y[i], zh[i], 1);
+        seg(lines, x[i], y[i], zh[i], x[j], y[j], zh[j]);
+        seg(lines, x[i], y[i], zl[i], x[j], y[j], zl[j]);
+        const p = (i + n - 1) % n;
+        const a1 = Math.atan2(y[i] - y[p], x[i] - x[p]), a2 = Math.atan2(y[j] - y[i], x[j] - x[i]);
+        const turn = Math.abs(((a2 - a1 + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+        if (n <= 12 || turn > 25 * Math.PI / 180) seg(lines, x[i], y[i], zl[i], x[i], y[i], zh[i]);
+      }
+      const tri = triangulate(x, y);
+      for (let cap = 0; cap <= 1; cap++) {
+        if (cap === 0 && a.low.ref === 'GND') continue;
+        const zz = cap === 1 ? zh : zl;
+        for (const t of tri) v(x[t], y[t], zz[t], cap === 1 ? 0.55 : 1.25);
+      }
+      let cx = 0, cy = 0; for (let i = 0; i < n; i++) { cx += x[i]; cy += y[i]; }
+      items.push({ name: a.title.slice(0, 24), color: a.kcol, faceFirst: f0, faceCount: faces.length / 4 - f0, lineFirst: l0, lineCount: lines.length / 28 - l0,
+        cx: cx / n, cy: cy / n, top, px: x, py: y, a });
+    }
+  }
+  // Gewässer (nur mit Gelände)
+  let lakes = [], water = [];
+  if (terrain) {
+    const [tl, ok] = waterLoad(lat0, lon0); if (!ok) missing = true;
+    const fine = new Set(tl.filter(t => t.z === 10).map(t => t.x + ',' + t.y));
+    const surf = (x, y) => { const e = VA.elev(lat0 + y / KY, lon0 + x / kx), r = Math.hypot(x, y); return (isNaN(e) ? NaN : e) - r * r * CURV + 1 + r * 0.0006; };
+    for (const t of tl) {
+      for (const l of t.lines) {
+        const lim = Math.min(farT, l.kind === 'SHORE' ? 90000 : l.kind === 'RIVER' ? 45000 : 8000);
+        const p = l.p; let have = false, ax = 0, ay = 0, az = 0;
+        for (let i = 0; i < p.length; i += 2) {
+          const bx = (p[i] - lon0) * kx, by = (p[i + 1] - lat0) * KY, r = Math.hypot(bx, by), last = i === p.length - 2;
+          if (have && !last && Math.hypot(bx - ax, by - ay) < r * 0.0015) continue;
+          const bz = surf(bx, by);
+          const skip = r > lim || isNaN(bz) || (t.z === 8 && coveredFine(fine, p[i], p[i + 1]));
+          if (have && !skip && !isNaN(az)) {
+            const nn = Math.min(200, Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / Math.max(40, r * 0.012))));
+            let qx = ax, qy = ay, qz = az;
+            for (let k = 1; k <= nn; k++) {
+              const fr = k / nn, xx = ax + (bx - ax) * fr, yy = ay + (by - ay) * fr;
+              let zz = k === nn ? bz : surf(xx, yy); if (isNaN(zz)) zz = qz;
+              seg(water, qx, qy, qz, xx, yy, zz); qx = xx; qy = yy; qz = zz;
+            }
+          }
+          have = true; ax = bx; ay = by; az = bz;
+        }
+      }
+      for (const ar of t.areas) {
+        if (!ar.lake) continue;
+        const ring = ar.rings[0]; if (!ring) continue;
+        if (t.z === 8 && coveredFine(fine, ring[0], ring[1])) continue;
+        const cnt = ring.length / 2, stp = Math.max(1, Math.floor(cnt / 400)), xs = [], ys = [], hs = []; let near = false;
+        for (let q = 0; q < cnt; q += stp) {
+          const xx = (ring[q * 2] - lon0) * kx, yy = (ring[q * 2 + 1] - lat0) * KY;
+          if (Math.hypot(xx, yy) < farT) near = true;
+          xs.push(xx); ys.push(yy);
+          const e = VA.elev(ring[q * 2 + 1], ring[q * 2]); if (!isNaN(e)) hs.push(e);
+        }
+        if (!near || xs.length < 3 || !hs.length) continue;
+        hs.sort((p, q) => p - q); const lvl = hs[hs.length >> 1] + 2;
+        for (const ti of triangulate(xs, ys)) { const rr = Math.hypot(xs[ti], ys[ti]); lakes.push(xs[ti], ys[ti], lvl - rr * rr * CURV, 1); }
+      }
+    }
+  }
+  return { key, lat0, lon0, at: Date.now(), missing, terrain: ter, faces: new Float32Array(faces), lines: new Float32Array(lines), items,
+    lakes: new Float32Array(lakes), water: new Float32Array(water) };
 }
 
-function rebuild(p) {
-  if (world) {
-    scene.remove(world.ter); scene.remove(world.asp.grp); world.ter.geometry.dispose();
-    world.asp.grp.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
-  }
-  lat0 = p.lat; lon0 = p.lon; kx = 111320 * Math.cos(lat0 * Math.PI / 180);
-  const ter = terrainMesh(), asp = airspaceGroup(p);
-  scene.add(ter); scene.add(asp.grp);
-  const RT = S.dt * 1000;
-  scene.fog = new THREE.Fog(SKY, RT * 0.55, RT * 1.05);
-  world = { ter, asp }; builtAt = Date.now(); builtTer = VA.terrainVersion; builtAsp = VA.aspVersion; builtS = VA.Sver;
+let world = null, shown = null;
+function upload(wo) {
+  shown = wo;
+  if (wo.terrain) { gl.bindBuffer(gl.ARRAY_BUFFER, vTer); gl.bufferData(gl.ARRAY_BUFFER, wo.terrain, gl.STATIC_DRAW); }
+  if (wo.lakes.length) { gl.bindBuffer(gl.ARRAY_BUFFER, vLake); gl.bufferData(gl.ARRAY_BUFFER, wo.lakes, gl.STATIC_DRAW); }
+  if (wo.water.length) { gl.bindBuffer(gl.ARRAY_BUFFER, vWater); gl.bufferData(gl.ARRAY_BUFFER, wo.water, gl.STATIC_DRAW); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, vFace); gl.bufferData(gl.ARRAY_BUFFER, wo.faces.length ? wo.faces : new Float32Array(4), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vLine); gl.bufferData(gl.ARRAY_BUFFER, wo.lines.length ? wo.lines : new Float32Array(28), gl.STATIC_DRAW);
 }
+
+// ---------------- Bild ----------------
+const rgba = (l, c, a) => gl.uniform4f(l, (c >> 16 & 255) / 255, (c >> 8 & 255) / 255, (c & 255) / 255, a);
+function common(p, m, eye, range) {
+  gl.uniformMatrix4fv(loc(p, 'm'), false, m); gl.uniform3f(loc(p, 'eye'), eye[0], eye[1], eye[2]);
+  gl.uniform1f(loc(p, 'range'), range); gl.uniform2f(loc(p, 'vp'), w, h);
+}
+function drawTerrain(p) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, vTer); attrs(p, [['p', 3, 24, 0], ['n', 3, 24, 12]]);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, iTer); gl.drawElements(gl.TRIANGLES, terIdx, gl.UNSIGNED_INT, 0);
+}
+const lineAttrs = () => attrs(pLine, [['p', 3, 28, 0], ['q', 3, 28, 12], ['side', 1, 28, 24]]);
+const line = (c, a, wd) => { rgba(loc(pLine, 'color'), c, a); gl.uniform1f(loc(pLine, 'width'), wd); };
+const drawLines = i => gl.drawElements(gl.TRIANGLES, i.lineCount * 6, gl.UNSIGNED_INT, i.lineFirst * 24);
+let status = '', labels = [], lastDraw = 0;
 
 function frame() {
+  requestAnimationFrame(frame);
+  const now = performance.now(); if (now - lastDraw < 45) return; lastDraw = now;
+  const dpr = window.devicePixelRatio || 1, density = dpr;
+  const W = Math.max(1, Math.round(innerWidth * dpr)), H = Math.max(1, Math.round(innerHeight * dpr));
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; ov.width = W; ov.height = H; }
+  if (w !== W || h !== H) { w = W; h = H; distanceBuffer(); }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(SKY[0], SKY[1], SKY[2], 1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   const p = VA.readPos();
-  const dpr = window.devicePixelRatio || 1, W = innerWidth, H = innerHeight;
-  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
-    renderer.setPixelRatio(dpr); renderer.setSize(W, H, false);
-    ov.width = Math.round(W * dpr); ov.height = Math.round(H * dpr);
-    for (const m of lineMats) m.resolution.set(W, H);
+  const showTerrain = S.t, showAsp = S.a, farT = S.dt * 1000, farA = S.da * 1000, hdg = p.hdg;
+  const lat = p.lat, lon = p.lon, alt0 = p.alt;
+  const eyeAlt = isNaN(alt0) ? (isNaN(VA.elev(lat, lon)) ? 0 : VA.elev(lat, lon)) + 2 : alt0;
+  const opts = [showTerrain, showAsp, farT, farA, VA.airspaces.length, VA.aspVersion, S.mh, S.nn, S.kindsOff.join('')].join(',');
+  const moved = !world || Math.hypot((lat - world.lat0) * KY, (lon - world.lon0) * kxOf(world.lat0)) > 800;
+  const el = Date.now();
+  const stale = world && (world.key !== opts || (world.missing && el - world.at > 3000) || el - world.at > 60000);
+  if (moved || stale) {
+    try { world = build(opts, lat, lon, eyeAlt, p.isa, showTerrain, showAsp, farT, farA, S.mh, S.nn); }
+    catch (e) { console.error(e); status = '3D-Fehler: ' + e.message; }
   }
-  const moved = isNaN(lat0) ? Infinity : Math.hypot((p.lat - lat0) * KY, (p.lon - lon0) * kx);
-  const now = Date.now();
-  if (!world || moved > 3000 || builtAsp !== VA.aspVersion || (builtS !== VA.Sver && now - builtAt > 300) ||
-      (builtTer !== VA.terrainVersion && now - builtAt > 2500)) rebuild(p);
-  world.ter.visible = S.t; world.asp.grp.visible = S.a;
-  // Kamera: mindestens 50 m über Grund, leicht nach unten
-  const ex = X(p.lon), ez = Zc(p.lat);
-  let gnd = VA.elev(p.lat, p.lon); if (isNaN(gnd)) gnd = 0;
-  const alt = Math.max(isNaN(p.alt) ? gnd + 300 : p.alt, gnd + 50);
-  cam.position.set(ex, alt, ez);
-  cam.rotation.y = -p.hdg * Math.PI / 180; cam.rotation.x = -6 * Math.PI / 180;
-  cam.aspect = W / H;
-  cam.fov = 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) * H / W) * 180 / Math.PI;   // Blickwinkel = horizontal
-  cam.far = Math.max(S.dt, S.da) * 1500 + 200000;
-  cam.updateProjectionMatrix();
-  renderer.render(scene, cam);
-  // Beschriftung und Richtung
-  og.setTransform(dpr, 0, 0, dpr, 0, 0); og.clearRect(0, 0, W, H);
-  const fs = Math.max(11, Math.min(W * 0.04, H * 0.06));
-  og.font = `bold ${fs}px Roboto,Arial,sans-serif`; og.lineJoin = 'round';
-  if (S.a && S.l) {
-    const v = new THREE.Vector3(), used = [];
-    // nahe zuerst; Namen, die sich mit einem schon gezeichneten überdecken, weglassen
-    const ls = world.asp.labels.map(L => ({ L, d: Math.hypot(L.x - ex, L.z - ez) })).sort((a, b) => a.d - b.d);
-    for (const { L } of ls) {
-      v.set(L.x, L.y, L.z).project(cam);
-      if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
-      const sx = (v.x + 1) / 2 * W, sy = (1 - v.y) / 2 * H;
-      if (sy < fs * 1.5 || sy > H - fs * 2) continue;
-      const w = og.measureText(L.text).width;
-      const r = [sx - w / 2 - 4, sy - fs, sx + w / 2 + 4, sy + 4];
-      if (used.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1])) continue;
-      used.push(r);
-      og.strokeStyle = 'rgba(255,255,255,.9)'; og.lineWidth = 4; og.strokeText(L.text, sx - w / 2, sy);
-      og.fillStyle = L.color; og.fillText(L.text, sx - w / 2, sy);
+  const wo = world;
+  if (!wo) { status = '3D wird berechnet …'; overlay(p, W, H); return; }
+  if (wo !== shown) upload(wo);
+  status = showTerrain && wo.missing ? 'Geländedaten werden geladen …' : '';
+
+  const ex = (lon - wo.lon0) * kxOf(wo.lat0), ey = (lat - wo.lat0) * KY;
+  const g0 = VA.elev(lat, lon), camAlt = isNaN(g0) ? eyeAlt : Math.max(eyeAlt, g0 + 50);
+  const ez = camAlt - (ex * ex + ey * ey) * CURV;
+  const tanX = Math.tan(S.fov * Math.PI / 360), tanY = tanX * h / w;
+  const rot = look(hdg, -8);
+  const m = matrix(rot, tanX, tanY, ex, ey, ez, 20 + Math.max(0, ez - 5000) * 0.5, Math.max(farT, farA) * 1.5 + 200000);
+  const eye = [ex, ey, ez];
+  const hasTer = showTerrain && wo.terrain != null, occlude = hasTer && S.o;
+  if (hasTer) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.clearColor(1, 1, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND);
+    gl.useProgram(pDist); common(pDist, m, eye, farT); drawTerrain(pDist);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.clearColor(SKY[0], SKY[1], SKY[2], 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(pTer); common(pTer, m, eye, farT);
+    gl.uniform1f(loc(pTer, 'scale'), density * 1.4); gl.uniform3f(loc(pTer, 'sky'), SKY[0], SKY[1], SKY[2]);
+    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2, 4);
+    drawTerrain(pTer);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    if (wo.lakes.length || wo.water.length) {
+      gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); gl.depthMask(false);
+      if (wo.lakes.length) {
+        gl.useProgram(pFace); common(pFace, m, eye, farT);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vLake); attrs(pFace, [['p', 4, 16, 0]]);
+        rgba(loc(pFace, 'color'), WATER, 0.85); gl.drawArrays(gl.TRIANGLES, 0, wo.lakes.length / 4);
+      }
+      if (wo.water.length) {
+        gl.useProgram(pLine); common(pLine, m, eye, farT);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vWater); lineAttrs(); lineIndex(wo.water.length / 28);
+        line(WATER, 1, 1.7 * density); gl.drawElements(gl.TRIANGLES, wo.water.length / 28 * 6, gl.UNSIGNED_INT, 0);
+      }
+      gl.depthMask(true); gl.disable(gl.BLEND);
     }
   }
-  const fs2 = Math.max(11, Math.min(W * 0.045, H * 0.08)); og.font = `${fs2}px Roboto,Arial,sans-serif`;
-  const info = VA.dirTxt(p);
-  og.fillStyle = 'rgba(0,0,0,.6)'; og.fillRect(0, H - fs2 * 1.35, og.measureText(info).width + 10, fs2 * 1.35);
-  og.fillStyle = '#fff'; og.fillText(info, 4, H - fs2 * 0.3);
-  st.textContent = (VA.aspError || '') + (p.src !== 'XCTrack' ? ' ' + p.src : '') + (world.ter.userData.missing ? ' · Gelände lädt …' : '');
+  gl.depthMask(false); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+  if (hasTer) {
+    gl.disable(gl.DEPTH_TEST); gl.useProgram(pEdge);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vQuad); attrs(pEdge, [['p', 2, 8, 0]]);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, distTex); gl.uniform1i(loc(pEdge, 'dist'), 0);
+    gl.uniform2f(loc(pEdge, 'px'), 1 / w, 1 / h); gl.uniform1f(loc(pEdge, 'size'), Math.max(1, density * 0.7));
+    gl.uniform4f(loc(pEdge, 'color'), 1, 1, 1, 0.95);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.enable(gl.DEPTH_TEST);
+  }
+  if (!occlude) gl.disable(gl.DEPTH_TEST);
+  labels = [];
+  if (showAsp && wo.items.length) {
+    const sorted = wo.items.slice().sort((p1, p2) => Math.hypot(p2.cx - ex, p2.cy - ey) - Math.hypot(p1.cx - ex, p1.cy - ey));   // hinten zuerst
+    gl.useProgram(pFace); common(pFace, m, eye, 1e7);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vFace); attrs(pFace, [['p', 4, 16, 0]]);
+    const lc = loc(pFace, 'color'), faceOp = S.op / 100;
+    for (const i of sorted) {
+      const wl = VA.warnLevel(i.a, p);       // drin hellrot, nahe hellgelb (Transparenz wie in der App)
+      if (wl === 2) rgba(lc, 0xFF8A80, VA.WARN_OPACITY); else if (wl === 1) rgba(lc, 0xFFF176, VA.WARN_OPACITY); else rgba(lc, i.color, faceOp);
+      gl.drawArrays(gl.TRIANGLES, i.faceFirst, i.faceCount);
+    }
+    gl.useProgram(pLine); common(pLine, m, eye, 1e7);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vLine); lineAttrs(); lineIndex(wo.lines.length / 28);
+    const lw = S.lw * density;
+    if (occlude) {
+      gl.depthFunc(gl.GREATER);
+      for (const i of sorted) { line(i.color, 0.22, lw * 0.5); drawLines(i); }
+      gl.depthFunc(gl.LEQUAL);
+    }
+    for (const i of sorted) { line(0x000000, 0.45, lw + 2.2 * density); drawLines(i); line(i.color, 1, lw); drawLines(i); }
+    if (S.l) for (const i of sorted) {
+      let best = null;
+      for (let k = 0; k < i.px.length; k++) {
+        const q = project(rot, tanX, tanY, ex, ey, ez, i.px[k], i.py[k], i.top); if (!q) continue;
+        if (Math.abs(q[0]) > 0.95 || Math.abs(q[1]) > 0.95) continue;
+        if (Math.hypot(i.px[k] - ex, i.py[k] - ey) > farA * 3) continue;
+        const sx = (q[0] + 1) / 2 * w, sy = (1 - q[1]) / 2 * h;
+        if (!best || sy < best[1]) best = [sx, sy];
+      }
+      if (best) labels.push([i.name, best, i.color]);
+    }
+  }
+  gl.depthMask(true);
+  overlay(p, W, H);
+}
+
+// Texte über der Ansicht (FieldRender.gl3dOverlay): Schilder, Richtungszeile, Status
+function overlay(p, W, H) {
+  og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, W, H);
+  const ts = Math.max(10, Math.min(W * 0.05, H * 0.09));
+  og.font = ts + FONT; og.textBaseline = 'alphabetic';
+  const rr = (x, y, ww, hh, r) => { og.beginPath(); og.roundRect ? og.roundRect(x, y, ww, hh, r) : og.rect(x, y, ww, hh); og.fill(); };
+  for (const [name, q, col] of labels) {
+    const x = q[0], y = q[1];
+    if (y < ts * 1.6 || y > H - ts * 1.4) continue;
+    const tw = og.measureText(name).width;
+    const l = Math.min(Math.max(x - tw / 2 - 6, 2), Math.max(2, W - tw - 14));
+    const top = y - ts * 1.5, bot = y - ts * 0.1;
+    og.fillStyle = '#' + (col & 0xFFFFFF).toString(16).padStart(6, '0'); rr(l - 2, top - 2, tw + 16, bot - top + 4, 8);
+    og.fillStyle = 'rgba(11,18,32,0.95)'; rr(l, top, tw + 12, bot - top, 6);
+    og.fillStyle = '#fff'; og.fillText(name, l + 6, bot - ts * 0.35);
+  }
+  const s = `${p.mode} · ${Math.round(p.hdg) % 360}°`;
+  og.fillStyle = 'rgba(0,0,0,0.6)'; og.fillRect(0, H - ts * 1.35, og.measureText(s).width + 8, ts * 1.35);
+  og.fillStyle = '#fff'; og.fillText(s, 3, H - ts * 0.3);
+  if (status) {
+    og.textAlign = 'center'; og.lineWidth = 4; og.strokeStyle = 'rgba(0,0,0,0.8)'; og.strokeText(status, W / 2, H / 2);
+    og.fillStyle = '#DDDDDD'; og.fillText(status, W / 2, H / 2); og.textAlign = 'left';
+  }
+  st.textContent = (VA.aspError || '') + (p.src !== 'XCTrack' ? ' ' + p.src : '');
 }
 
 VA.loadAirspaces();
-setInterval(frame, 100);
+requestAnimationFrame(frame);
 }
 </script>
 </body></html>
