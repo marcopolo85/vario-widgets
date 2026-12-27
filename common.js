@@ -445,7 +445,7 @@ VA.LIGHT_RED = '255,138,128'; VA.LIGHT_YELLOW = '255,241,118';
 // Reihenfolge: Standard < URL-Parameter (gleicher Name) < im Menü gespeichert (localStorage)
 VA.Sver = 0;
 VA.setup = function (page, title, schema) {
-  schema = schema.concat([{ k: 'demo', type: 'check', label: 'Demo-Modus (Finger ↔ drehen, ↕ vor/zurück, 2 Finger ↕ Höhe)', def: false }]);
+  schema = schema.concat([{ k: 'demo', type: 'check', label: 'Demo-Modus', def: false }]);
   const S ={ kindsOff: VA.KINDS.filter(k => !k[3]).map(k => k[0]) };
   for (const it of schema) if (it.k) {
     S[it.k] = it.def;
@@ -459,18 +459,19 @@ VA.setup = function (page, title, schema) {
   const css = document.createElement('style');
   css.textContent = `#va-gear{position:fixed;top:4px;right:4px;width:44px;height:44px;border-radius:22px;border:0;padding:0;z-index:20;
 background:rgba(255,255,255,.8);color:#333;font-size:28px;line-height:44px;box-shadow:0 1px 4px rgba(0,0,0,.45);cursor:pointer}
-#va-panel{position:fixed;inset:0;z-index:30;display:none;overflow-y:auto;background:#15171C;color:#ECEFF4;box-sizing:border-box;
-padding:10px 16px 60px;font:16px Roboto,Arial,sans-serif;-webkit-overflow-scrolling:touch}
-#va-panel .hd{display:flex;justify-content:space-between;align-items:center;font-size:20px;margin-bottom:6px}
-#va-panel .rw{margin:12px 0}#va-panel .rw div{margin-bottom:2px;font-size:14px}
-#va-panel input[type=range]{width:100%;height:30px;accent-color:#4FC3F7}
-#va-panel label.ck{display:flex;align-items:center;gap:12px;padding:9px 0}
-#va-panel input[type=checkbox]{width:22px;height:22px;accent-color:#4FC3F7;flex:none}
-#va-panel .kh{padding:11px 0;font-size:15px;cursor:pointer}
-#va-panel .kg{grid-template-columns:1fr 1fr;column-gap:10px}
-#va-panel button{background:transparent;color:#4FC3F7;border:1px solid #485063;border-radius:6px;padding:10px 18px;font-size:16px}
-#va-panel .ft{display:flex;justify-content:space-between;margin-top:18px}
-#va-panel .nt{color:#8790A3;font-size:13px;margin-top:14px}`;
+#va-panel{position:fixed;top:52px;right:4px;width:min(280px,calc(100vw - 8px));max-height:calc(100vh - 60px);z-index:30;display:none;
+overflow-y:auto;background:rgba(21,23,28,.96);color:#ECEFF4;box-sizing:border-box;border-radius:10px;box-shadow:0 3px 14px rgba(0,0,0,.6);
+padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+#va-panel .hd{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;margin-bottom:2px}
+#va-panel .hd b{cursor:pointer;font-size:18px;padding:0 4px;color:#8790A3}
+#va-panel .rw{margin:3px 0 1px}#va-panel .rw div{line-height:14px}
+#va-panel input[type=range]{width:100%;height:18px;margin:0;accent-color:#4FC3F7}
+#va-panel label.ck{display:flex;align-items:center;gap:7px;padding:3px 0;line-height:14px}
+#va-panel input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:#4FC3F7;flex:none}
+#va-panel .kh{padding:4px 0;cursor:pointer}
+#va-panel .kg{grid-template-columns:1fr 1fr;column-gap:6px}
+#va-panel button{background:transparent;color:#4FC3F7;border:1px solid #485063;border-radius:5px;padding:3px 10px;font-size:12px}
+#va-panel .ft{display:flex;justify-content:space-between;margin-top:6px}`;
   document.head.appendChild(css);
   const gear = document.createElement('button'); gear.id = 'va-gear'; gear.textContent = '\u2699'; gear.title = 'Einstellungen';
   const pn = document.createElement('div'); pn.id = 'va-panel';
@@ -481,7 +482,7 @@ padding:10px 16px 60px;font:16px Roboto,Arial,sans-serif;-webkit-overflow-scroll
   function build() {
     pn.innerHTML = '';
     const hd = el('div', 'hd'); hd.append(el('span', '', title));
-    const ok = el('button', '', 'Fertig'); ok.onclick = close; hd.append(ok); pn.append(hd);
+    const ok = el('b', '', '\u2715'); ok.onclick = close; hd.append(ok); pn.append(hd);
     for (const it of schema) {
       if (it.type === 'range' || it.type === 'steps') {
         const rw = el('div', 'rw'), lb = el('div'), r = document.createElement('input'); r.type = 'range';
@@ -515,9 +516,11 @@ padding:10px 16px 60px;font:16px Roboto,Arial,sans-serif;-webkit-overflow-scroll
     const ft = el('div', 'ft'), rs = el('button', '', 'Standardwerte');
     rs.onclick = () => { try { localStorage.removeItem(key); } catch (e) {} location.reload(); };
     const ok2 = el('button', '', 'Fertig'); ok2.onclick = close; ft.append(rs, ok2); pn.append(ft);
-    pn.append(el('div', 'nt', 'Die Einstellungen werden in diesem Browser gespeichert.'));
   }
-  gear.onclick = () => { build(); pn.style.display = 'block'; pn.scrollTop = 0; };
+  gear.onclick = () => { if (pn.style.display === 'block') return close(); build(); pn.style.display = 'block'; pn.scrollTop = 0; };
+  addEventListener('pointerdown', e => {          // Tippen neben das Popup schliesst es
+    if (pn.style.display === 'block' && !(e.target.closest && e.target.closest('#va-panel,#va-gear'))) close();
+  }, true);
   demoUI();
   return S;
 };
