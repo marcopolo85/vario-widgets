@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="de"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lufträume 3D</title>
+<style>
+html,body{margin:0;height:100%;background:#cfe3f3;overflow:hidden;font-family:Roboto,Arial,sans-serif}
+#v,#o{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+#o{pointer-events:none}
+#st{position:fixed;top:4px;right:6px;font-size:12px;color:#c62828}
+</style>
+</head><body>
+<canvas id="v"></canvas><canvas id="o"></canvas><div id="st">lädt …</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="common.js"></script>
+<script>
+{
+// Lufträume 3D voraus. URL-Parameter: fov = Blickwinkel ° (30–120, Standard 70), dt = Sichtweite Berge km (5–100, Standard 30),
+// da = Sichtweite Lufträume km (5–100, Standard 30), op = Deckkraft Flächen % (0–100, Standard 16), lw = Konturen 0/1
+const st = document.getElementById('st');
+if (!window.THREE) { st.textContent = 'three.js nicht geladen (Internet?)'; throw new Error('no three'); }
+const FOV = Math.min(120, Math.max(30, VA.num('fov', 70)));
+const RT = Math.min(100, Math.max(5, VA.num('dt', 30))) * 1000;
+const RA = Math.min(100, Math.max(5, VA.num('da', 30))) * 1000;
+const OP = Math.min(100, Math.max(0, VA.num('op', 16))) / 100;
+const SKY = 0xcfe3f3, KY = 110540;
+
+const cv = document.getElementById('v'), ov = document.getElementById('o'), og = ov.getContext('2d');
+const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true });
+renderer.setClearColor(SKY);
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(SKY, RT * 0.55, RT * 1.05);
+scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+const sun = new THREE.DirectionalLight(0xffffff, 0.95); sun.position.set(-0.8, 0.6, 0.3); scene.add(sun);
+const cam = new THREE.PerspectiveCamera(50, 1, 20, 400000);
+cam.rotation.order = 'YXZ';
+
+let lat0 = NaN, lon0 = NaN, kx = 1, world = null, builtAt = 0, builtTer = -1, builtAsp = -1;
+const X = lon => (lon - lon0) * kx, Zc = lat => -(lat - lat0) * KY;
+
+function terrainMesh() {
+  const N = 140, geo = new THREE.BufferGeometry(), pos = new Float32Array((N + 1) * (N + 1) * 3), col = new Float32Array(pos.length);
+  const hs = new Float32Array((N + 1) * (N + 1)); let known = 0, sum = 0;
+  VA.missing = 0;
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+    const x = -RT + 2 * RT * i / N, z = -RT + 2 * RT * j / N;
+    const h = VA.elev(lat0 - z / KY, lon0 + x / kx);
+    hs[j * (N + 1) + i] = h; if (!isNaN(h)) { known++; sum += h; }
+  }
+  const avg = known ? sum / known : 500;
+  for (let k = 0; k < hs.length; k++) {
+    const i = k % (N + 1), j = Math.floor(k / (N + 1)), h = isNaN(hs[k]) ? avg : hs[k];
+    pos[k * 3] = -RT + 2 * RT * i / N; pos[k * 3 + 1] = h; pos[k * 3 + 2] = -RT + 2 * RT * j / N;
+    const t = Math.min(1, Math.max(0, (h - 400) / 2600));                 // tief gruen, mittel braun-grau, hoch hellgrau
+    col[k * 3] = 0.36 + 0.30 * t; col[k * 3 + 1] = 0.42 + 0.22 * t; col[k * 3 + 2] = 0.30 + 0.36 * t;
+  }
+  const idx = [];
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const a = j * (N + 1) + i, b = a + 1, c = a + N + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setIndex(idx); geo.computeVertexNormals();
+  const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+  m.userData.missing = VA.missing;
+  return m;
+}
+
+function airspaceGroup(p) {
+  const grp = new THREE.Group(), labels = [];
+  for (const a of VA.airspaces) {
+    if (!VA.inBox(a, lat0, lon0, RA)) continue;
+    const step = Math.max(1, Math.floor(a.pts.length / 240)), pts = a.pts.filter((_, i) => i % step === 0);
+    const n = pts.length; if (n < 3) continue;
+    const usesG = a.low.ref !== 'AMSL' || a.high.ref === 'AGL';
+    const xs = [], zs = [], lo = [], hi = [];
+    for (const [la, ln] of pts) {
+      let g = usesG ? VA.elev(la, ln) : 0; if (isNaN(g)) g = 600;
+      const h = Math.min(VA.limM(a.high, g), 20000);
+      xs.push(X(ln)); zs.push(Zc(la)); hi.push(h); lo.push(Math.min(VA.limM(a.low, g), h));   // Gelände über der Obergrenze: Wand null
+    }
+    const inside = VA.contains(a, p.lat, p.lon) && !isNaN(p.alt) && p.alt >= Math.min(...lo) && p.alt <= Math.max(...hi);
+    const f = [], l = [];
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      f.push(xs[i], lo[i], zs[i], xs[j], lo[j], zs[j], xs[j], hi[j], zs[j], xs[i], lo[i], zs[i], xs[j], hi[j], zs[j], xs[i], hi[i], zs[i]);
+      l.push(xs[i], hi[i], zs[i], xs[j], hi[j], zs[j]);
+      if (a.low.ref !== 'GND') l.push(xs[i], lo[i], zs[i], xs[j], lo[j], zs[j]);
+      const pi = (i + n - 1) % n;
+      const a1 = Math.atan2(zs[i] - zs[pi], xs[i] - xs[pi]), a2 = Math.atan2(zs[j] - zs[i], xs[j] - xs[i]);
+      const turn = Math.abs(((a2 - a1 + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+      if (n <= 12 || turn > 25 * Math.PI / 180) l.push(xs[i], lo[i], zs[i], xs[i], hi[i], zs[i]);
+    }
+    // Deckel oben (und unten, wenn nicht am Boden)
+    const contour = xs.map((x, i) => new THREE.Vector2(x, zs[i]));
+    let tri = []; try { tri = THREE.ShapeUtils.triangulateShape(contour, []); } catch (e) {}
+    for (const t of tri) for (const k of t) f.push(xs[k], hi[k], zs[k]);
+    if (a.low.ref !== 'GND') for (const t of tri) for (const k of t) f.push(xs[k], lo[k], zs[k]);
+    const fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.Float32BufferAttribute(f, 3));
+    const col = inside ? 0xff8a80 : new THREE.Color(a.color);
+    grp.add(new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: inside ? 0.14 : OP, side: THREE.DoubleSide, depthWrite: false })));
+    const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(l, 3));
+    grp.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: a.color })));
+    let cx = 0, cz = 0; for (let i = 0; i < n; i++) { cx += xs[i]; cz += zs[i]; }
+    labels.push({ text: a.label, color: a.color, x: cx / n, z: cz / n, y: Math.min(Math.max(...hi), (isNaN(p.alt) ? 2000 : p.alt) + 1500) });
+  }
+  return { grp, labels };
+}
+
+function rebuild(p) {
+  if (world) { scene.remove(world.ter); scene.remove(world.asp.grp); world.ter.geometry.dispose(); world.asp.grp.traverse(o => o.geometry && o.geometry.dispose()); }
+  lat0 = p.lat; lon0 = p.lon; kx = 111320 * Math.cos(lat0 * Math.PI / 180);
+  const ter = terrainMesh(), asp = airspaceGroup(p);
+  scene.add(ter); scene.add(asp.grp);
+  world = { ter, asp }; builtAt = Date.now(); builtTer = VA.terrainVersion; builtAsp = VA.aspVersion;
+}
+
+function frame() {
+  const p = VA.readPos();
+  const dpr = window.devicePixelRatio || 1, W = innerWidth, H = innerHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    renderer.setPixelRatio(dpr); renderer.setSize(W, H, false);
+    ov.width = Math.round(W * dpr); ov.height = Math.round(H * dpr);
+  }
+  const moved = isNaN(lat0) ? Infinity : Math.hypot((p.lat - lat0) * KY, (p.lon - lon0) * kx);
+  const now = Date.now();
+  if (!world || moved > 3000 || (builtAsp !== VA.aspVersion) || (builtTer !== VA.terrainVersion && now - builtAt > 2500)) rebuild(p);
+  // Kamera: mindestens 50 m über Grund, leicht nach unten
+  const ex = X(p.lon), ez = Zc(p.lat);
+  let gnd = VA.elev(p.lat, p.lon); if (isNaN(gnd)) gnd = 0;
+  const alt = Math.max(isNaN(p.alt) ? gnd + 300 : p.alt, gnd + 50);
+  cam.position.set(ex, alt, ez);
+  cam.rotation.y = -p.hdg * Math.PI / 180; cam.rotation.x = -6 * Math.PI / 180;
+  cam.aspect = W / H;
+  cam.fov = 2 * Math.atan(Math.tan(FOV * Math.PI / 360) * H / W) * 180 / Math.PI;   // FOV = horizontaler Blickwinkel
+  cam.far = Math.max(RT, RA) * 1.5 + 200000;
+  cam.updateProjectionMatrix();
+  renderer.render(scene, cam);
+  // Beschriftung und Richtung
+  og.setTransform(dpr, 0, 0, dpr, 0, 0); og.clearRect(0, 0, W, H);
+  const fs = Math.max(11, Math.min(W * 0.04, H * 0.06));
+  og.font = `bold ${fs}px Roboto,Arial,sans-serif`; og.lineJoin = 'round';
+  const v = new THREE.Vector3(), used = [];
+  // nahe zuerst; Namen, die sich mit einem schon gezeichneten ueberdecken, weglassen
+  const ls = world.asp.labels.map(L => ({ L, d: Math.hypot(L.x - ex, L.z - ez) })).sort((a, b) => a.d - b.d);
+  for (const { L } of ls) {
+    v.set(L.x, L.y, L.z).project(cam);
+    if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
+    const sx = (v.x + 1) / 2 * W, sy = (1 - v.y) / 2 * H;
+    if (sy < fs * 1.5 || sy > H - fs * 2) continue;
+    const w = og.measureText(L.text).width;
+    const r = [sx - w / 2 - 4, sy - fs, sx + w / 2 + 4, sy + 4];
+    if (used.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1])) continue;
+    used.push(r);
+    og.strokeStyle = 'rgba(255,255,255,.9)'; og.lineWidth = 4; og.strokeText(L.text, sx - w / 2, sy);
+    og.fillStyle = L.color; og.fillText(L.text, sx - w / 2, sy);
+  }
+  const fs2 = Math.max(11, Math.min(W * 0.045, H * 0.08)); og.font = `${fs2}px Roboto,Arial,sans-serif`;
+  const info = `Flugrichtung · ${Math.round(p.hdg) % 360}°`;
+  og.fillStyle = 'rgba(0,0,0,.6)'; og.fillRect(0, H - fs2 * 1.35, og.measureText(info).width + 10, fs2 * 1.35);
+  og.fillStyle = '#fff'; og.fillText(info, 4, H - fs2 * 0.3);
+  st.textContent = (VA.aspError || '') + (p.src !== 'XCTrack' ? ' ' + p.src : '') + (world.ter.userData.missing ? ' · Gelände lädt …' : '');
+}
+
+VA.loadAirspaces();
+setInterval(frame, 100);
+}
+</script>
+</body></html>
