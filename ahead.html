@@ -68,6 +68,22 @@ function compute(p, key) {
   return { key, at: Date.now(), ter, segs };
 }
 
+// wie FieldGraphs.crossesLine (App): Querlinie ±half (m) in Richtung pr durch (lat, lon) schneidet den Luftraum?
+function crossesLine(a, lat, lon, kx, pr, half) {
+  if (a.pts.length >= 3 && VA.contains(a, lat, lon)) return true;
+  const dx = Math.sin(pr) * half, dy = Math.cos(pr) * half, n = a.pts.length;
+  if (n < 2) return false;
+  const side = (px, py, qx, qy, rx, ry) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const ax = (a.pts[i][1] - lon) * kx, ay = (a.pts[i][0] - lat) * 110540, bx = (a.pts[j][1] - lon) * kx, by = (a.pts[j][0] - lat) * 110540;
+    const d1 = side(-dx, -dy, dx, dy, ax, ay), d2 = side(-dx, -dy, dx, dy, bx, by);
+    const d3 = side(ax, ay, bx, by, -dx, -dy), d4 = side(ax, ay, bx, by, dx, dy);
+    if ((d1 > 0) !== (d2 > 0) && (d3 > 0) !== (d4 > 0)) return true;
+  }
+  return false;
+}
+
 function draw() {
   const p = VA.readPos();
   const dpr = window.devicePixelRatio || 1, W = Math.round(innerWidth * dpr), H = Math.round(innerHeight * dpr);
@@ -110,10 +126,8 @@ function draw() {
     const wl = VA.warnLevel(a, p);
     g.fillStyle = wl === 2 ? `rgba(${VA.LIGHT_RED},${VA.WARN_OPACITY})` : wl === 1 ? `rgba(${VA.LIGHT_YELLOW},${VA.WARN_OPACITY})` : a.ccol + '50';
     g.fillRect(l, rt, rr2 - l, rb - rt);
-    // Gleitschirm unendlich breit: Querlinie durch mich schneidet den Luftraum = Grenze überquert (Volllinie), sonst gestrichelt
-    let aMin = Infinity, aMax = -Infinity;
-    for (const [la, ln] of a.pts) { const al = (ln - p.lon) * kx * Math.sin(rr) + (la - p.lat) * 110540 * Math.cos(rr); if (al < aMin) aMin = al; if (al > aMax) aMax = al; }
-    const solid = aMin <= 0 && aMax >= 0;
+    // Querlinie durch mich, so breit wie die Sichtbreite: schneidet sie den Luftraum = Grenze überquert (Volllinie), sonst gestrichelt
+    const solid = crossesLine(a, p.lat, p.lon, kx, rr + Math.PI / 2, width);
     g.setLineDash(solid ? [] : [10, 7]); g.lineWidth = solid ? 5 : 3; g.strokeStyle = a.ccol;
     g.strokeRect(l, rt, rr2 - l, rb - rt);
     g.setLineDash([]);
