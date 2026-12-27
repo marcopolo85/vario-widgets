@@ -66,8 +66,8 @@ VA.readPos = function () {
 };
 
 // ---------------- Demo-Modus ----------------
-// 1 Finger waagrecht schieben = Blickrichtung drehen, 2 Finger schieben = Position verschieben, Schieber links = Höhe.
-// Am PC: linke Maustaste = drehen, rechte Maustaste oder Umschalt = verschieben. Stand für beide Widgets gemeinsam gespeichert.
+// 1 Finger links/rechts = Blickrichtung drehen, hoch/runter = vorwärts/rückwärts, 2 Finger hoch/runter = Höhe (auch Schieber links).
+// Am PC: linke Maustaste = 1 Finger, rechte Maustaste oder Umschalt = 2 Finger. Stand für beide Widgets gemeinsam gespeichert.
 VA.dp = null;
 VA.demoPos = function () {
   if (!VA.dp) {
@@ -101,7 +101,7 @@ body.va-demo{touch-action:none;user-select:none;-webkit-user-select:none}`;
   sl.type = 'range'; sl.min = 0; sl.max = 7000; sl.step = 10; unit.textContent = 'Höhe';
   box.append(lb, sl, unit);
   const hint = document.createElement('div'); hint.id = 'va-demo-hint';
-  hint.textContent = 'Demo: 1 Finger = Richtung · 2 Finger = Position · Schieber = Höhe';
+  hint.textContent = 'Demo: Finger ↔ = drehen · Finger ↕ = vor/zurück · 2 Finger ↕ = Höhe';
   document.body.append(box, hint);
   sl.oninput = () => { VA.demoPos().alt = +sl.value; lb.textContent = sl.value + ' m'; VA.demoSave(); };
   sl.onchange = () => VA.demoSave(true);
@@ -117,11 +117,15 @@ body.va-demo{touch-action:none;user-select:none;-webkit-user-select:none}`;
 
   const ptrs = new Map();
   const inUI = t => t && t.closest && t.closest('#va-panel,#va-gear,#va-alt');
-  const move = (dx, dy) => {               // Bild „anfassen“: nach unten ziehen = vorwärts, nach rechts ziehen = nach links
-    const d = VA.demoPos(), m = 10000 / Math.max(200, innerHeight), h = d.hdg * Math.PI / 180;
-    const fwd = dy * m, right = -dx * m;
-    d.lat += (fwd * Math.cos(h) - right * Math.sin(h)) / 110540;
-    d.lon += (fwd * Math.sin(h) + right * Math.cos(h)) / (111320 * Math.cos(d.lat * Math.PI / 180));
+  const forward = dy => {                  // hoch schieben = vorwärts, runter = rückwärts (10 km pro Bildhöhe)
+    const d = VA.demoPos(), fwd = -dy * 10000 / Math.max(200, innerHeight), h = d.hdg * Math.PI / 180;
+    d.lat += fwd * Math.cos(h) / 110540;
+    d.lon += fwd * Math.sin(h) / (111320 * Math.cos(d.lat * Math.PI / 180));
+  };
+  const climb = dy => {                    // 2 Finger hoch = höher (3000 m pro Bildhöhe)
+    const d = VA.demoPos();
+    d.alt = Math.max(0, Math.min(7000, d.alt - dy * 3000 / Math.max(200, innerHeight)));
+    sl.value = d.alt; lb.textContent = Math.round(d.alt) + ' m';
   };
   addEventListener('pointerdown', e => {
     if (!VA.S || !VA.S.demo || inUI(e.target)) return;
@@ -131,8 +135,10 @@ body.va-demo{touch-action:none;user-select:none;-webkit-user-select:none}`;
   addEventListener('pointermove', e => {
     const q = ptrs.get(e.pointerId); if (!q) return;
     const dx = e.clientX - q.x, dy = e.clientY - q.y; q.x = e.clientX; q.y = e.clientY;
-    if (ptrs.size === 1 && !q.pan) { const d = VA.demoPos(); d.hdg = (((d.hdg - dx / Math.max(200, innerWidth) * 90) % 360) + 360) % 360; }
-    else move(dx / ptrs.size, dy / ptrs.size);           // 2 Finger: Mittelpunkt
+    if (ptrs.size === 1 && !q.pan) {       // 1 Finger: links/rechts = drehen, hoch/runter = vorwärts/rückwärts
+      const d = VA.demoPos(); d.hdg = (((d.hdg - dx / Math.max(200, innerWidth) * 90) % 360) + 360) % 360;
+      forward(dy);
+    } else climb(dy / ptrs.size);          // 2 Finger hoch/runter = Höhe (Mittelpunkt)
     VA.demoSave();
   });
   const up = e => { if (ptrs.delete(e.pointerId)) VA.demoSave(true); };
@@ -439,7 +445,7 @@ VA.LIGHT_RED = '255,138,128'; VA.LIGHT_YELLOW = '255,241,118';
 // Reihenfolge: Standard < URL-Parameter (gleicher Name) < im Menü gespeichert (localStorage)
 VA.Sver = 0;
 VA.setup = function (page, title, schema) {
-  schema = schema.concat([{ k: 'demo', type: 'check', label: 'Demo-Modus (1 Finger = Richtung, 2 Finger = Position, Schieber = Höhe)', def: false }]);
+  schema = schema.concat([{ k: 'demo', type: 'check', label: 'Demo-Modus (Finger ↔ drehen, ↕ vor/zurück, 2 Finger ↕ Höhe)', def: false }]);
   const S ={ kindsOff: VA.KINDS.filter(k => !k[3]).map(k => k[0]) };
   for (const it of schema) if (it.k) {
     S[it.k] = it.def;
