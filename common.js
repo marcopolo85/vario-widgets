@@ -448,7 +448,7 @@ VA.LIGHT_RED = '255,138,128'; VA.LIGHT_YELLOW = '255,241,118';
 // Reihenfolge: Standard < URL-Parameter (gleicher Name) < im Menü gespeichert (localStorage)
 VA.Sver = 0;
 VA.setup = function (page, title, schema) {
-  schema = schema.concat([{ k: 'demo', type: 'check', label: 'Demo-Modus', def: false }]);
+  schema = schema.concat([{ k: 'demo', type: 'check', label: 'Demo', def: false }]);
   const S ={ kindsOff: VA.KINDS.filter(k => !k[3]).map(k => k[0]) };
   for (const it of schema) if (it.k) {
     S[it.k] = it.def;
@@ -462,7 +462,7 @@ VA.setup = function (page, title, schema) {
   const css = document.createElement('style');
   css.textContent = `#va-gear{position:fixed;top:4px;right:4px;width:44px;height:44px;border-radius:22px;border:0;padding:0;z-index:20;
 background:rgba(255,255,255,.8);color:#333;font-size:28px;line-height:44px;box-shadow:0 1px 4px rgba(0,0,0,.45);cursor:pointer}
-#va-panel{position:fixed;top:52px;right:4px;width:min(280px,calc(100vw - 8px));max-height:calc(100vh - 60px);z-index:30;display:none;
+#va-panel{position:fixed;top:52px;right:4px;width:min(200px,calc(100vw - 8px));max-height:calc(100vh - 60px);z-index:30;display:none;
 overflow-y:auto;background:rgba(21,23,28,.5);color:#fff;text-shadow:0 0 3px #000,0 0 2px #000;box-sizing:border-box;border-radius:10px;
 padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrolling:touch;touch-action:pan-y}
 #va-panel .hd{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;margin-bottom:2px}
@@ -472,7 +472,7 @@ padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrollin
 #va-panel label.ck{display:flex;align-items:center;gap:7px;padding:3px 0;line-height:14px}
 #va-panel input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:#4FC3F7;flex:none}
 #va-panel .kh{padding:4px 0;cursor:pointer}
-#va-panel .kg{grid-template-columns:1fr 1fr;column-gap:6px}
+#va-panel .kg{grid-template-columns:1fr}
 #va-panel button{background:transparent;color:#4FC3F7;border:1px solid #485063;border-radius:5px;padding:3px 10px;font-size:12px}
 #va-panel .ft{display:flex;justify-content:space-between;margin-top:6px}
 #va-panel .lb{display:flex;gap:6px;margin:2px 0 4px}
@@ -488,9 +488,12 @@ padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrollin
   const close = () => { pn.style.display = 'none'; };
 
   let listOpen = false, listSort = 'dist', listQ = '';
+  // Liste: nur Lufträume, die nach dem aktuellen Filter gezeichnet würden (Typ + Sichtweite der Seite), ausgeschaltete bleiben drin
+  const listed = a => !S.kindsOff.includes(a.kind) && (!VA.inRange || VA.inRange(a, VA.pos || { lat: 0, lon: 0 }));
   function aspList() {                     // ausklappbare Luftraumliste: nach Distanz oder ABC, Suche, Haken = sichtbar
     const box = el('div'), kh = el('div', 'kh'), body = el('div'); body.style.display = listOpen ? 'block' : 'none';
-    const head = () => { kh.textContent = (listOpen ? '\u25be ' : '\u25b8 ') + 'Lufträume (' + VA.airspaces.length + ', ' + VA.hidden.size + ' aus)'; };
+    const head = () => { kh.textContent = (listOpen ? '\u25be ' : '\u25b8 ') + 'LR-Liste (' + VA.airspaces.filter(listed).length + ', ' +
+      VA.airspaces.filter(a => listed(a) && VA.hidden.has(VA.aspId(a))).length + ' aus)'; };
     head(); kh.onclick = () => { listOpen = !listOpen; body.style.display = listOpen ? 'block' : 'none'; head(); if (listOpen) fill(); };
     const bar = el('div', 'lb'), q = document.createElement('input'), sb = el('button', '', '');
     q.type = 'search'; q.placeholder = 'Suchen …'; q.value = listQ;
@@ -503,7 +506,7 @@ padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrollin
     function fill() {
       ul.innerHTML = '';
       const p = VA.pos || { lat: 0, lon: 0 }, s = listQ.trim().toUpperCase();
-      let rows = VA.airspaces.filter(a => !s || a.title.toUpperCase().includes(s));
+      let rows = VA.airspaces.filter(a => listed(a) && (!s || a.title.toUpperCase().includes(s)));
       rows = rows.map(a => [a, VA.dist(a, p.lat, p.lon)]);
       rows.sort(listSort === 'dist' ? (x, y) => x[1] - y[1] : (x, y) => x[0].title.localeCompare(y[0].title, 'de'));
       const more = rows.length - 150; rows = rows.slice(0, 150);
@@ -543,7 +546,7 @@ padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrollin
         lb.append(c, el('span', '', it.label)); pn.append(lb);
       } else if (it.type === 'kinds') {
         const kh = el('div', 'kh'), kg = el('div', 'kg'); kg.style.display = 'none';
-        const txt = () => (kg.style.display === 'none' ? '\u25b8 ' : '\u25be ') + 'Luftraumtypen (' +
+        const txt = () => (kg.style.display === 'none' ? '\u25b8 ' : '\u25be ') + 'LR-Typen (' +
           VA.KINDS.filter(k => !S.kindsOff.includes(k[0])).length + ' von ' + VA.KINDS.length + ')';
         kh.textContent = txt();
         kh.onclick = () => { kg.style.display = kg.style.display === 'none' ? 'grid' : 'none'; kh.textContent = txt(); };
