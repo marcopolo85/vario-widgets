@@ -24,6 +24,10 @@ function track60() {
   return (Math.atan2(sx, sy) * 180 / Math.PI + 360) % 360;
 }
 VA.readPos = function () {
+  if (VA.S && VA.S.demo) {                              // Demo-Modus: Position, Höhe und Richtung von Hand
+    const d = VA.demoPos();
+    return (VA.pos = { lat: d.lat, lon: d.lon, alt: d.alt, isa: NaN, speed: 10, trk: d.hdg, hdg: ((d.hdg % 360) + 360) % 360, mode: 'Demo', src: 'Demo' });
+  }
   let p = null;
   try {
     if (window.XCTrack && XCTrack.getLocation) {
@@ -57,9 +61,85 @@ VA.readPos = function () {
   if (view && !isNaN(comp)) { p.hdg = comp; p.mode = 'Blickrichtung'; }
   else { p.hdg = flyDir; p.mode = view ? 'Blickrichtung (kein Kompass)' : 'Flugrichtung 60 s'; }
   p.hdg = ((p.hdg % 360) + 360) % 360;
-  VA.pos = p;
+  VA.pos = p; VA.lastReal = p;
   return p;
 };
+
+// ---------------- Demo-Modus ----------------
+// 1 Finger waagrecht schieben = Blickrichtung drehen, 2 Finger schieben = Position verschieben, Schieber links = Höhe.
+// Am PC: linke Maustaste = drehen, rechte Maustaste oder Umschalt = verschieben. Stand für beide Widgets gemeinsam gespeichert.
+VA.dp = null;
+VA.demoPos = function () {
+  if (!VA.dp) {
+    try { VA.dp = JSON.parse(localStorage.getItem('va2-demopos') || 'null'); } catch (e) {}
+    if (!VA.dp) {
+      const r = VA.lastReal;
+      VA.dp = r && r.src !== 'Demo (keine Position)' ? { lat: r.lat, lon: r.lon, alt: isNaN(r.alt) ? 1500 : Math.round(r.alt), hdg: r.hdg }
+        : { lat: 47.135, lon: 9.10, alt: 1500, hdg: 250 };
+    }
+  }
+  return VA.dp;
+};
+let demoSaveAt = 0;
+VA.demoSave = function (now) {
+  if (!now && Date.now() - demoSaveAt < 1000) return;
+  demoSaveAt = Date.now();
+  try { localStorage.setItem('va2-demopos', JSON.stringify(VA.dp)); } catch (e) {}
+};
+function demoUI() {
+  const css = document.createElement('style');
+  css.textContent = `#va-alt{position:fixed;left:4px;top:56px;bottom:56px;width:52px;z-index:20;display:none;flex-direction:column;align-items:center;
+background:rgba(255,255,255,.78);border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.45);padding:6px 0;box-sizing:border-box;font:13px Roboto,Arial,sans-serif;color:#222}
+#va-alt input{flex:1;width:30px;margin:6px 0;writing-mode:vertical-lr;direction:rtl;-webkit-appearance:slider-vertical;appearance:slider-vertical;accent-color:#1565C0}
+#va-alt b{font-weight:600;white-space:nowrap}
+#va-demo-hint{position:fixed;top:8px;left:62px;right:60px;z-index:19;display:none;font:12px Roboto,Arial,sans-serif;color:#fff;
+background:rgba(0,0,0,.55);border-radius:6px;padding:4px 8px;text-align:center;pointer-events:none}
+body.va-demo{touch-action:none;user-select:none;-webkit-user-select:none}`;
+  document.head.appendChild(css);
+  const box = document.createElement('div'); box.id = 'va-alt';
+  const lb = document.createElement('b'), sl = document.createElement('input'), unit = document.createElement('span');
+  sl.type = 'range'; sl.min = 0; sl.max = 7000; sl.step = 10; unit.textContent = 'Höhe';
+  box.append(lb, sl, unit);
+  const hint = document.createElement('div'); hint.id = 'va-demo-hint';
+  hint.textContent = 'Demo: 1 Finger = Richtung · 2 Finger = Position · Schieber = Höhe';
+  document.body.append(box, hint);
+  sl.oninput = () => { VA.demoPos().alt = +sl.value; lb.textContent = sl.value + ' m'; VA.demoSave(); };
+  sl.onchange = () => VA.demoSave(true);
+  let hintUntil = 0;
+  VA.demoRefresh = () => {
+    const on = !!(VA.S && VA.S.demo);
+    box.style.display = on ? 'flex' : 'none';
+    document.body.classList.toggle('va-demo', on);
+    if (on) { const d = VA.demoPos(); sl.value = d.alt; lb.textContent = Math.round(d.alt) + ' m'; if (!hintUntil) hintUntil = Date.now() + 6000; }
+    hint.style.display = on && Date.now() < hintUntil ? 'block' : 'none';
+  };
+  setInterval(() => { if (hintUntil && Date.now() > hintUntil) hint.style.display = 'none'; }, 1000);
+
+  const ptrs = new Map();
+  const inUI = t => t && t.closest && t.closest('#va-panel,#va-gear,#va-alt');
+  const move = (dx, dy) => {               // Bild „anfassen“: nach unten ziehen = vorwärts, nach rechts ziehen = nach links
+    const d = VA.demoPos(), m = 10000 / Math.max(200, innerHeight), h = d.hdg * Math.PI / 180;
+    const fwd = dy * m, right = -dx * m;
+    d.lat += (fwd * Math.cos(h) - right * Math.sin(h)) / 110540;
+    d.lon += (fwd * Math.sin(h) + right * Math.cos(h)) / (111320 * Math.cos(d.lat * Math.PI / 180));
+  };
+  addEventListener('pointerdown', e => {
+    if (!VA.S || !VA.S.demo || inUI(e.target)) return;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey });
+    e.preventDefault();
+  });
+  addEventListener('pointermove', e => {
+    const q = ptrs.get(e.pointerId); if (!q) return;
+    const dx = e.clientX - q.x, dy = e.clientY - q.y; q.x = e.clientX; q.y = e.clientY;
+    if (ptrs.size === 1 && !q.pan) { const d = VA.demoPos(); d.hdg = (((d.hdg - dx / Math.max(200, innerWidth) * 90) % 360) + 360) % 360; }
+    else move(dx / ptrs.size, dy / ptrs.size);           // 2 Finger: Mittelpunkt
+    VA.demoSave();
+  });
+  const up = e => { if (ptrs.delete(e.pointerId)) VA.demoSave(true); };
+  addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  addEventListener('contextmenu', e => { if (VA.S && VA.S.demo) e.preventDefault(); });
+  VA.demoRefresh();
+}
 
 // Kompass (Magnetsensor): Richtung, in die das Handy zeigt. Flach gehalten zählt die Oberkante,
 // aufrecht gehalten die Rückseite (Kamera); dazwischen gleitend. Bildschirmdrehung wird berücksichtigt.
@@ -359,7 +439,8 @@ VA.LIGHT_RED = '255,138,128'; VA.LIGHT_YELLOW = '255,241,118';
 // Reihenfolge: Standard < URL-Parameter (gleicher Name) < im Menü gespeichert (localStorage)
 VA.Sver = 0;
 VA.setup = function (page, title, schema) {
-  const S = { kindsOff: VA.KINDS.filter(k => !k[3]).map(k => k[0]) };
+  schema = schema.concat([{ k: 'demo', type: 'check', label: 'Demo-Modus (1 Finger = Richtung, 2 Finger = Position, Schieber = Höhe)', def: false }]);
+  const S ={ kindsOff: VA.KINDS.filter(k => !k[3]).map(k => k[0]) };
   for (const it of schema) if (it.k) {
     S[it.k] = it.def;
     if (VA.q.has(it.k)) { const v = VA.q.get(it.k); S[it.k] = it.type === 'check' ? v !== '0' : (isNaN(parseFloat(v)) ? it.def : parseFloat(v)); }
@@ -367,7 +448,7 @@ VA.setup = function (page, title, schema) {
   const key = 'va2-' + page;
   try { Object.assign(S, JSON.parse(localStorage.getItem(key) || '{}')); } catch (e) {}
   VA.S = S;
-  const save = () => { try { localStorage.setItem(key, JSON.stringify(S)); } catch (e) {} VA.Sver++; };
+  const save = () => { try { localStorage.setItem(key, JSON.stringify(S)); } catch (e) {} VA.Sver++; if (VA.demoRefresh) VA.demoRefresh(); };
 
   const css = document.createElement('style');
   css.textContent = `#va-gear{position:fixed;top:4px;right:4px;width:44px;height:44px;border-radius:22px;border:0;padding:0;z-index:20;
@@ -431,5 +512,6 @@ padding:10px 16px 60px;font:16px Roboto,Arial,sans-serif;-webkit-overflow-scroll
     pn.append(el('div', 'nt', 'Die Einstellungen werden in diesem Browser gespeichert.'));
   }
   gear.onclick = () => { build(); pn.style.display = 'block'; pn.scrollTop = 0; };
+  demoUI();
   return S;
 };
