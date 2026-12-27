@@ -7,38 +7,54 @@
 html,body{margin:0;height:100%;background:#cfe3f3;overflow:hidden;font-family:Roboto,Arial,sans-serif}
 #v,#o{position:fixed;inset:0;width:100vw;height:100vh;display:block}
 #o{pointer-events:none}
-#st{position:fixed;top:4px;right:6px;font-size:12px;color:#c62828}
+#st{position:fixed;top:6px;right:56px;font-size:12px;color:#c62828}
 </style>
 </head><body>
 <canvas id="v"></canvas><canvas id="o"></canvas><div id="st">lädt …</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/lines/LineSegmentsGeometry.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/lines/LineMaterial.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/lines/LineSegments2.js"></script>
 <script src="common.js"></script>
 <script>
 {
-// Lufträume 3D voraus. URL-Parameter: fov = Blickwinkel ° (30–120, Standard 70), dt = Sichtweite Berge km (5–100, Standard 30),
-// da = Sichtweite Lufträume km (5–100, Standard 30), op = Deckkraft Flächen % (0–100, Standard 16), lw = Konturen 0/1
+// Lufträume 3D voraus. Einstellungen über das Zahnrad (gleich wie in der App); URL-Parameter mit gleichem Namen setzen die Startwerte.
 const st = document.getElementById('st');
 if (!window.THREE) { st.textContent = 'three.js nicht geladen (Internet?)'; throw new Error('no three'); }
-const FOV = Math.min(120, Math.max(30, VA.num('fov', 70)));
-const RT = Math.min(100, Math.max(5, VA.num('dt', 30))) * 1000;
-const RA = Math.min(100, Math.max(5, VA.num('da', 30))) * 1000;
-const OP = Math.min(100, Math.max(0, VA.num('op', 16))) / 100;
+const ALT_MAX = 6000;
+const S = VA.setup('3d', 'Lufträume 3D', [
+  { k: 'dt', type: 'range', min: 5, max: 100, step: 5, def: 40, fmt: v => `Sichtweite Berge ${v} km` },
+  { k: 'da', type: 'range', min: 5, max: 100, step: 5, def: 30, fmt: v => `Sichtweite Lufträume ${v} km` },
+  { k: 'mh', type: 'range', min: 0, max: ALT_MAX, step: 100, def: ALT_MAX, fmt: v => 'Lufträume bis ' + (v >= ALT_MAX ? 'unbegrenzt' : v + ' m') },
+  { k: 'nn', type: 'range', min: 0, max: 30, step: 1, def: 0, fmt: v => v === 0 ? 'Alle Lufträume' : `Nur die nächsten ${v}` },
+  { k: 'fov', type: 'range', min: 30, max: 120, step: 5, def: 70, fmt: v => `Blickwinkel ${v}°` },
+  { k: 'lw', type: 'range', min: 1, max: 12, step: 1, def: 3, fmt: v => `Konturstärke ${v} px` },
+  { k: 'op', type: 'range', min: 0, max: 100, step: 1, def: 16, fmt: v => `Deckkraft Flächen ${v} %` },
+  { type: 'kinds' },
+  { k: 't', type: 'check', label: 'Gelände anzeigen', def: true },
+  { k: 'o', type: 'check', label: 'Berge verdecken Lufträume', def: true },
+  { k: 'a', type: 'check', label: 'Lufträume sichtbar', def: true },
+  { k: 'l', type: 'check', label: 'Luftraumbeschriftungen', def: true },
+  { k: 'cmp', type: 'check', label: 'Blickrichtung = Kompass (sonst Flugrichtung)', def: true },
+]);
 const SKY = 0xcfe3f3, KY = 110540;
+const thick = !!(THREE.LineSegments2 && THREE.LineMaterial && THREE.LineSegmentsGeometry);
 
 const cv = document.getElementById('v'), ov = document.getElementById('o'), og = ov.getContext('2d');
 const renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true });
 renderer.setClearColor(SKY);
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(SKY, RT * 0.55, RT * 1.05);
 scene.add(new THREE.AmbientLight(0xffffff, 0.35));
 const sun = new THREE.DirectionalLight(0xffffff, 0.95); sun.position.set(-0.8, 0.6, 0.3); scene.add(sun);
 const cam = new THREE.PerspectiveCamera(50, 1, 20, 400000);
 cam.rotation.order = 'YXZ';
 
-let lat0 = NaN, lon0 = NaN, kx = 1, world = null, builtAt = 0, builtTer = -1, builtAsp = -1;
+let lat0 = NaN, lon0 = NaN, kx = 1, world = null, builtAt = 0, builtTer = -1, builtAsp = -1, builtS = -1;
+const lineMats = [];
 const X = lon => (lon - lon0) * kx, Zc = lat => -(lat - lat0) * KY;
 
 function terrainMesh() {
+  const RT = S.dt * 1000;
   const N = 140, geo = new THREE.BufferGeometry(), pos = new Float32Array((N + 1) * (N + 1) * 3), col = new Float32Array(pos.length);
   const hs = new Float32Array((N + 1) * (N + 1)); let known = 0, sum = 0;
   VA.missing = 0;
@@ -51,7 +67,7 @@ function terrainMesh() {
   for (let k = 0; k < hs.length; k++) {
     const i = k % (N + 1), j = Math.floor(k / (N + 1)), h = isNaN(hs[k]) ? avg : hs[k];
     pos[k * 3] = -RT + 2 * RT * i / N; pos[k * 3 + 1] = h; pos[k * 3 + 2] = -RT + 2 * RT * j / N;
-    const t = Math.min(1, Math.max(0, (h - 400) / 2600));                 // tief gruen, mittel braun-grau, hoch hellgrau
+    const t = Math.min(1, Math.max(0, (h - 400) / 2600));                 // tief grün, mittel braun-grau, hoch hellgrau
     col[k * 3] = 0.36 + 0.30 * t; col[k * 3 + 1] = 0.42 + 0.22 * t; col[k * 3 + 2] = 0.30 + 0.36 * t;
   }
   const idx = [];
@@ -65,9 +81,16 @@ function terrainMesh() {
 }
 
 function airspaceGroup(p) {
+  const RA = S.da * 1000, OP = S.op / 100, occl = S.o;
   const grp = new THREE.Group(), labels = [];
-  for (const a of VA.airspaces) {
-    if (!VA.inBox(a, lat0, lon0, RA)) continue;
+  lineMats.length = 0;
+  let list = VA.airspaces.filter(a => VA.shown(a) && VA.inBox(a, lat0, lon0, RA));
+  if (S.mh < ALT_MAX) list = list.filter(a => {                       // Untergrenze über „Lufträume bis“: weglassen
+    let g = a.low.ref === 'AMSL' || a.low.ref === 'FL' ? 0 : VA.elev((a.box[0] + a.box[1]) / 2, (a.box[2] + a.box[3]) / 2);
+    return VA.limM(a.low, isNaN(g) ? 0 : g) <= S.mh;
+  });
+  if (S.nn > 0) list = list.map(a => ({ a, d: VA.dist(a, p.lat, p.lon) })).sort((x, y) => x.d - y.d).slice(0, S.nn).map(x => x.a);
+  for (const a of list) {
     const step = Math.max(1, Math.floor(a.pts.length / 240)), pts = a.pts.filter((_, i) => i % step === 0);
     const n = pts.length; if (n < 3) continue;
     const usesG = a.low.ref !== 'AMSL' || a.high.ref === 'AGL';
@@ -96,9 +119,20 @@ function airspaceGroup(p) {
     if (a.low.ref !== 'GND') for (const t of tri) for (const k of t) f.push(xs[k], lo[k], zs[k]);
     const fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.Float32BufferAttribute(f, 3));
     const col = inside ? 0xff8a80 : new THREE.Color(a.color);
-    grp.add(new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: inside ? 0.14 : OP, side: THREE.DoubleSide, depthWrite: false })));
-    const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(l, 3));
-    grp.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: a.color })));
+    const fm = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: inside ? Math.min(OP, 0.14) : OP,
+      side: THREE.DoubleSide, depthWrite: false, depthTest: occl }));
+    fm.renderOrder = 2; grp.add(fm);
+    let ln;
+    if (thick) {
+      const lg = new THREE.LineSegmentsGeometry(); lg.setPositions(l);
+      const lm = new THREE.LineMaterial({ color: new THREE.Color(a.color).getHex(), linewidth: S.lw, depthTest: occl });
+      lm.resolution.set(innerWidth, innerHeight); lineMats.push(lm);
+      ln = new THREE.LineSegments2(lg, lm);
+    } else {
+      const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(l, 3));
+      ln = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: a.color, depthTest: occl }));
+    }
+    ln.renderOrder = 3; grp.add(ln);
     let cx = 0, cz = 0; for (let i = 0; i < n; i++) { cx += xs[i]; cz += zs[i]; }
     labels.push({ text: a.label, color: a.color, x: cx / n, z: cz / n, y: Math.min(Math.max(...hi), (isNaN(p.alt) ? 2000 : p.alt) + 1500) });
   }
@@ -106,11 +140,16 @@ function airspaceGroup(p) {
 }
 
 function rebuild(p) {
-  if (world) { scene.remove(world.ter); scene.remove(world.asp.grp); world.ter.geometry.dispose(); world.asp.grp.traverse(o => o.geometry && o.geometry.dispose()); }
+  if (world) {
+    scene.remove(world.ter); scene.remove(world.asp.grp); world.ter.geometry.dispose();
+    world.asp.grp.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  }
   lat0 = p.lat; lon0 = p.lon; kx = 111320 * Math.cos(lat0 * Math.PI / 180);
   const ter = terrainMesh(), asp = airspaceGroup(p);
   scene.add(ter); scene.add(asp.grp);
-  world = { ter, asp }; builtAt = Date.now(); builtTer = VA.terrainVersion; builtAsp = VA.aspVersion;
+  const RT = S.dt * 1000;
+  scene.fog = new THREE.Fog(SKY, RT * 0.55, RT * 1.05);
+  world = { ter, asp }; builtAt = Date.now(); builtTer = VA.terrainVersion; builtAsp = VA.aspVersion; builtS = VA.Sver;
 }
 
 function frame() {
@@ -119,10 +158,13 @@ function frame() {
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
     renderer.setPixelRatio(dpr); renderer.setSize(W, H, false);
     ov.width = Math.round(W * dpr); ov.height = Math.round(H * dpr);
+    for (const m of lineMats) m.resolution.set(W, H);
   }
   const moved = isNaN(lat0) ? Infinity : Math.hypot((p.lat - lat0) * KY, (p.lon - lon0) * kx);
   const now = Date.now();
-  if (!world || moved > 3000 || (builtAsp !== VA.aspVersion) || (builtTer !== VA.terrainVersion && now - builtAt > 2500)) rebuild(p);
+  if (!world || moved > 3000 || builtAsp !== VA.aspVersion || (builtS !== VA.Sver && now - builtAt > 300) ||
+      (builtTer !== VA.terrainVersion && now - builtAt > 2500)) rebuild(p);
+  world.ter.visible = S.t; world.asp.grp.visible = S.a;
   // Kamera: mindestens 50 m über Grund, leicht nach unten
   const ex = X(p.lon), ez = Zc(p.lat);
   let gnd = VA.elev(p.lat, p.lon); if (isNaN(gnd)) gnd = 0;
@@ -130,31 +172,33 @@ function frame() {
   cam.position.set(ex, alt, ez);
   cam.rotation.y = -p.hdg * Math.PI / 180; cam.rotation.x = -6 * Math.PI / 180;
   cam.aspect = W / H;
-  cam.fov = 2 * Math.atan(Math.tan(FOV * Math.PI / 360) * H / W) * 180 / Math.PI;   // FOV = horizontaler Blickwinkel
-  cam.far = Math.max(RT, RA) * 1.5 + 200000;
+  cam.fov = 2 * Math.atan(Math.tan(S.fov * Math.PI / 360) * H / W) * 180 / Math.PI;   // Blickwinkel = horizontal
+  cam.far = Math.max(S.dt, S.da) * 1500 + 200000;
   cam.updateProjectionMatrix();
   renderer.render(scene, cam);
   // Beschriftung und Richtung
   og.setTransform(dpr, 0, 0, dpr, 0, 0); og.clearRect(0, 0, W, H);
   const fs = Math.max(11, Math.min(W * 0.04, H * 0.06));
   og.font = `bold ${fs}px Roboto,Arial,sans-serif`; og.lineJoin = 'round';
-  const v = new THREE.Vector3(), used = [];
-  // nahe zuerst; Namen, die sich mit einem schon gezeichneten ueberdecken, weglassen
-  const ls = world.asp.labels.map(L => ({ L, d: Math.hypot(L.x - ex, L.z - ez) })).sort((a, b) => a.d - b.d);
-  for (const { L } of ls) {
-    v.set(L.x, L.y, L.z).project(cam);
-    if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
-    const sx = (v.x + 1) / 2 * W, sy = (1 - v.y) / 2 * H;
-    if (sy < fs * 1.5 || sy > H - fs * 2) continue;
-    const w = og.measureText(L.text).width;
-    const r = [sx - w / 2 - 4, sy - fs, sx + w / 2 + 4, sy + 4];
-    if (used.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1])) continue;
-    used.push(r);
-    og.strokeStyle = 'rgba(255,255,255,.9)'; og.lineWidth = 4; og.strokeText(L.text, sx - w / 2, sy);
-    og.fillStyle = L.color; og.fillText(L.text, sx - w / 2, sy);
+  if (S.a && S.l) {
+    const v = new THREE.Vector3(), used = [];
+    // nahe zuerst; Namen, die sich mit einem schon gezeichneten überdecken, weglassen
+    const ls = world.asp.labels.map(L => ({ L, d: Math.hypot(L.x - ex, L.z - ez) })).sort((a, b) => a.d - b.d);
+    for (const { L } of ls) {
+      v.set(L.x, L.y, L.z).project(cam);
+      if (v.z > 1 || Math.abs(v.x) > 1 || Math.abs(v.y) > 1) continue;
+      const sx = (v.x + 1) / 2 * W, sy = (1 - v.y) / 2 * H;
+      if (sy < fs * 1.5 || sy > H - fs * 2) continue;
+      const w = og.measureText(L.text).width;
+      const r = [sx - w / 2 - 4, sy - fs, sx + w / 2 + 4, sy + 4];
+      if (used.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1])) continue;
+      used.push(r);
+      og.strokeStyle = 'rgba(255,255,255,.9)'; og.lineWidth = 4; og.strokeText(L.text, sx - w / 2, sy);
+      og.fillStyle = L.color; og.fillText(L.text, sx - w / 2, sy);
+    }
   }
   const fs2 = Math.max(11, Math.min(W * 0.045, H * 0.08)); og.font = `${fs2}px Roboto,Arial,sans-serif`;
-  const info = `Flugrichtung · ${Math.round(p.hdg) % 360}°`;
+  const info = VA.dirTxt(p);
   og.fillStyle = 'rgba(0,0,0,.6)'; og.fillRect(0, H - fs2 * 1.35, og.measureText(info).width + 10, fs2 * 1.35);
   og.fillStyle = '#fff'; og.fillText(info, 4, H - fs2 * 0.3);
   st.textContent = (VA.aspError || '') + (p.src !== 'XCTrack' ? ' ' + p.src : '') + (world.ter.userData.missing ? ' · Gelände lädt …' : '');
