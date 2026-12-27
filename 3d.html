@@ -458,7 +458,7 @@ function frame() {
   const showTerrain = S.t, showAsp = S.a, farT = S.dt * 1000, farA = S.da * 1000, hdg = p.hdg;
   const lat = p.lat, lon = p.lon, alt0 = p.alt;
   const eyeAlt = isNaN(alt0) ? (isNaN(VA.elev(lat, lon)) ? 0 : VA.elev(lat, lon)) + 2 : alt0;
-  const opts = [showTerrain, showAsp, farT, farA, VA.airspaces.length, VA.aspVersion, S.mh, S.nn, S.kindsOff.join('')].join(',');
+  const opts = [showTerrain, showAsp, farT, farA, VA.airspaces.length, VA.aspVersion, S.mh, S.nn, S.kindsOff.join(''), VA.hidVer].join(',');
   const moved = !world || Math.hypot((lat - world.lat0) * KY, (lon - world.lon0) * kxOf(world.lat0)) > 800;
   const el = Date.now();
   const stale = world && (world.key !== opts || (world.missing && el - world.at > 3000) || el - world.at > 60000);

@@ -377,7 +377,16 @@ VA.kindColor = a => {
   if (k === 'TMA') return { D: 0x00D1FF, C: 0x4C8DFF }[a.cls.toUpperCase()] ?? 0x9C7BFF;
   return VA.KINDS.find(x => x[0] === k)[2];
 };
-VA.shown = a => !VA.S || !VA.S.kindsOff.includes(a.kind);
+// Einzeln ausgeblendete Lufträume (Liste im Einstellungs-Popup), gemeinsam für beide Widgets gespeichert
+VA.aspId = a => a.title + '|' + a.low.ref + a.low.m + '|' + a.high.ref + a.high.m;
+VA.hidden = new Set((() => { try { return JSON.parse(localStorage.getItem('va2-hidden') || '[]'); } catch (e) { return []; } })());
+VA.hidVer = 0;
+VA.setHidden = (a, off) => {
+  const id = VA.aspId(a); if (off) VA.hidden.add(id); else VA.hidden.delete(id);
+  try { localStorage.setItem('va2-hidden', JSON.stringify([...VA.hidden])); } catch (e) {}
+  VA.hidVer++; VA.Sver++;
+};
+VA.shown = a => (!VA.S || !VA.S.kindsOff.includes(a.kind)) && !VA.hidden.has(VA.aspId(a));
 
 VA.loadAirspaces = async function () {
   try {
@@ -465,13 +474,52 @@ padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrollin
 #va-panel .kh{padding:4px 0;cursor:pointer}
 #va-panel .kg{grid-template-columns:1fr 1fr;column-gap:6px}
 #va-panel button{background:transparent;color:#4FC3F7;border:1px solid #485063;border-radius:5px;padding:3px 10px;font-size:12px}
-#va-panel .ft{display:flex;justify-content:space-between;margin-top:6px}`;
+#va-panel .ft{display:flex;justify-content:space-between;margin-top:6px}
+#va-panel .lb{display:flex;gap:6px;margin:2px 0 4px}
+#va-panel .lb input{flex:1;min-width:0;font:12px Roboto,Arial,sans-serif;color:#fff;background:rgba(0,0,0,.35);border:1px solid #485063;border-radius:5px;padding:3px 6px}
+#va-panel .ll{max-height:40vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#va-panel .ll .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#va-panel .km{color:#C9CED8;white-space:nowrap;font-size:11px}`;
   document.head.appendChild(css);
   const gear = document.createElement('button'); gear.id = 'va-gear'; gear.textContent = '\u2699'; gear.title = 'Einstellungen';
   const pn = document.createElement('div'); pn.id = 'va-panel';
   document.body.append(gear, pn);
   const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
   const close = () => { pn.style.display = 'none'; };
+
+  let listOpen = false, listSort = 'dist', listQ = '';
+  function aspList() {                     // ausklappbare Luftraumliste: nach Distanz oder ABC, Suche, Haken = sichtbar
+    const box = el('div'), kh = el('div', 'kh'), body = el('div'); body.style.display = listOpen ? 'block' : 'none';
+    const head = () => { kh.textContent = (listOpen ? '\u25be ' : '\u25b8 ') + 'Lufträume (' + VA.airspaces.length + ', ' + VA.hidden.size + ' aus)'; };
+    head(); kh.onclick = () => { listOpen = !listOpen; body.style.display = listOpen ? 'block' : 'none'; head(); if (listOpen) fill(); };
+    const bar = el('div', 'lb'), q = document.createElement('input'), sb = el('button', '', '');
+    q.type = 'search'; q.placeholder = 'Suchen …'; q.value = listQ;
+    const sbt = () => { sb.textContent = listSort === 'dist' ? 'Distanz' : 'ABC'; };
+    sbt(); sb.onclick = () => { listSort = listSort === 'dist' ? 'abc' : 'dist'; sbt(); fill(); };
+    q.oninput = () => { listQ = q.value; fill(); };
+    bar.append(q, sb);
+    const ul = el('div', 'll');
+    body.append(bar, ul); box.append(kh, body);
+    function fill() {
+      ul.innerHTML = '';
+      const p = VA.pos || { lat: 0, lon: 0 }, s = listQ.trim().toUpperCase();
+      let rows = VA.airspaces.filter(a => !s || a.title.toUpperCase().includes(s));
+      rows = rows.map(a => [a, VA.dist(a, p.lat, p.lon)]);
+      rows.sort(listSort === 'dist' ? (x, y) => x[1] - y[1] : (x, y) => x[0].title.localeCompare(y[0].title, 'de'));
+      const more = rows.length - 150; rows = rows.slice(0, 150);
+      for (const [a, d] of rows) {
+        const lb = el('label', 'ck'), c = document.createElement('input'); c.type = 'checkbox'; c.checked = !VA.hidden.has(VA.aspId(a));
+        c.onchange = () => { VA.setHidden(a, !c.checked); head(); };
+        const nm = el('span', 'nm', a.title); nm.style.color = '#' + (a.kcol & 0xFFFFFF).toString(16).padStart(6, '0');
+        lb.append(c, nm, el('span', 'km', d < 100 ? 'drin' : (d / 1000).toFixed(d < 10000 ? 1 : 0) + ' km'));
+        ul.append(lb);
+      }
+      if (more > 0) ul.append(el('div', 'km', `… ${more} weitere, Suche verwenden`));
+      if (!rows.length) ul.append(el('div', 'km', 'Keine Treffer'));
+    }
+    if (listOpen) fill();
+    return box;
+  }
 
   function build() {
     pn.innerHTML = '';
@@ -505,6 +553,7 @@ padding:6px 10px 8px;font:12px Roboto,Arial,sans-serif;-webkit-overflow-scrollin
           lb.append(c, el('span', '', name)); kg.append(lb);
         }
         pn.append(kh, kg);
+        pn.append(aspList());
       }
     }
     const ft = el('div', 'ft'), rs = el('button', '', 'Standardwerte');
